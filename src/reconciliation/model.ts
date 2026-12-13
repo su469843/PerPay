@@ -67,6 +67,7 @@ export type FinancialOperationType =
   | "AUTO_SETTLEMENT"
   | "SUPERSEDE_CANDIDATE"
   | "MANUAL_SETTLEMENT"
+  | "MANUAL_CONFIRMATION"
   | "REVERSE_SETTLEMENT"
   | "RECORD_REFUND";
 
@@ -244,6 +245,41 @@ export function financialOperationEvidence(
     reverses_operation_id: input.reversesOperationId,
     reason: input.reason,
   });
+}
+
+export interface ManualConfirmationOperationEvidenceInput {
+  readonly actorId: string;
+  readonly orderId: string;
+  readonly confirmationId: string;
+  readonly receivedAmountCents: number;
+  readonly paidAt: number;
+  readonly note: string | null;
+}
+
+/** Manual receipts carry the phone-statement facts that the admin reviewed. */
+export function manualConfirmationOperationEvidence(
+  input: ManualConfirmationOperationEvidenceInput,
+): Readonly<Record<string, unknown>> {
+  return Object.freeze({
+    schema: "perpay:manual-confirmation-operation:v1",
+    operation_type: "MANUAL_CONFIRMATION",
+    actor_type: "ADMIN",
+    actor_id: input.actorId,
+    order_id: input.orderId,
+    confirmation_id: input.confirmationId,
+    received_amount_cents: input.receivedAmountCents,
+    paid_at: input.paidAt,
+    note: input.note,
+  });
+}
+
+export function manualConfirmationOperationFingerprint(
+  input: ManualConfirmationOperationEvidenceInput,
+): string {
+  return createHash("sha256")
+    .update("perpay:manual-confirmation-operation:v1\0", "utf8")
+    .update(JSON.stringify(manualConfirmationOperationEvidence(input)), "utf8")
+    .digest("hex");
 }
 
 export function financialOperationFingerprint(input: FinancialOperationFingerprintInput): string {

@@ -68,11 +68,13 @@ export function defaultSiteCollection(
 export function accountState(account: AlipayAccount): string {
   if (account.environment !== "PRODUCTION") return "旧版账号已停用";
   if (!account.configured) return "配置未完成";
+  if (account.confirmation_mode === "MANUAL") return account.enabled ? "接收新订单 · 手动确认" : "已暂停新订单";
   return account.enabled ? "接收新订单" : "已暂停新订单";
 }
 
 export function accountHealth(account: AlipayAccount): string {
   if (account.environment !== "PRODUCTION") return "不再查账";
+  if (account.confirmation_mode === "MANUAL") return "手机核对后后台确认";
   if (!account.configured) return "待完成配置";
   if (!account.health) return "尚未查账";
   const compensationContinuing = account.health.last_error_code === "compensation_continuation";

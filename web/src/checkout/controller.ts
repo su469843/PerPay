@@ -366,8 +366,9 @@ export function createCheckoutController(initial: CheckoutInitial) {
         ) {
           if (state.busy)
             emit({
-              feedback:
-                progress.state === "WAITING"
+              feedback: progress.manual
+                ? copy().manualConfirming
+                : progress.state === "WAITING"
                   ? copy().queueWaiting(progress.retry_after_seconds)
                   : progress.state === "SCANNING"
                     ? copy().scanning

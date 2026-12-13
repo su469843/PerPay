@@ -164,6 +164,7 @@ export type AlipayAccount = {
     app_id: string | null;
     platform_public_key: string | null;
     provider_account_key: string | null;
+    confirmation_mode: 'AUTO' | 'MANUAL';
     configured: boolean;
     application_public_key: string | null;
     application_key_fingerprint: string | null;
@@ -196,6 +197,7 @@ export type AlipayAccountInput = {
     name: string;
     enabled?: boolean;
     code_payload?: string | null;
+    confirmation_mode?: 'AUTO' | 'MANUAL';
     environment?: 'PRODUCTION';
     app_id?: string | null;
     platform_public_key?: string | null;
@@ -207,6 +209,7 @@ export type UpdateAlipayAccountRequest = {
     code_payload: string | null;
     environment?: 'PRODUCTION';
     app_id: string | null;
+    confirmation_mode?: 'AUTO' | 'MANUAL';
     platform_public_key?: string | null;
     private_key?: string;
     revision: number;
@@ -392,6 +395,19 @@ export type AdminCloseOrderRequest = {
 export type AdminCloseOrderEnvelope = {
     data: {
         order: AdminOrderDetail;
+        replayed: boolean;
+    };
+};
+export type AdminConfirmReceiptRequest = {
+    operation_id: ResourceId;
+    received_amount_cents: number;
+    paid_at?: string;
+    note?: string | null;
+};
+export type AdminConfirmReceiptEnvelope = {
+    data: {
+        order: AdminOrderDetail;
+        confirmation: AdminManualConfirmation;
         replayed: boolean;
     };
 };
@@ -1105,12 +1121,22 @@ export type AdminOrderDetail = {
     notification: OrderNotification;
     events: Array<AdminOrderEvent>;
     reconciliation: AdminOrderReconciliation;
+    manual_confirmation: null | AdminManualConfirmation;
     created_at: string;
     updated_at: string;
     version: number;
     alipay_account_id?: string | null;
     alipay_account_name?: string | null;
+    alipay_account_confirmation_mode?: 'AUTO' | 'MANUAL' | null;
     provider_account_key?: string | null;
+};
+export type AdminManualConfirmation = {
+    confirmation_id: ResourceId;
+    received_amount_cents: number;
+    paid_at: string;
+    note?: string | null;
+    actor_id: string;
+    created_at: string;
 };
 export type AdminOrderEvent = {
     event_id: ResourceId;
@@ -3087,6 +3113,33 @@ export type CloseAdministratorOrderResponses = {
     200: AdminCloseOrderEnvelope;
 };
 export type CloseAdministratorOrderResponse = CloseAdministratorOrderResponses[keyof CloseAdministratorOrderResponses];
+export type ConfirmAdministratorManualReceiptData = {
+    body: AdminConfirmReceiptRequest;
+    headers?: {
+        'X-Request-Id'?: string;
+        Origin?: string;
+    };
+    path: {
+        orderId: ResourceId;
+    };
+    query?: never;
+    url: '/api/admin/v1/orders/{orderId}/actions/confirm-receipt';
+};
+export type ConfirmAdministratorManualReceiptErrors = {
+    400: ErrorEnvelope;
+    401: ErrorEnvelope;
+    403: ErrorEnvelope;
+    404: ErrorEnvelope;
+    409: ErrorEnvelope;
+    413: ErrorEnvelope;
+    415: ErrorEnvelope;
+    422: ErrorEnvelope;
+};
+export type ConfirmAdministratorManualReceiptError = ConfirmAdministratorManualReceiptErrors[keyof ConfirmAdministratorManualReceiptErrors];
+export type ConfirmAdministratorManualReceiptResponses = {
+    200: AdminConfirmReceiptEnvelope;
+};
+export type ConfirmAdministratorManualReceiptResponse = ConfirmAdministratorManualReceiptResponses[keyof ConfirmAdministratorManualReceiptResponses];
 export type LogoutAdministratorSessionData = {
     body: AdminEmptyRequest;
     headers?: {
@@ -5422,6 +5475,34 @@ export type SiteCloseAdministratorOrderResponses = {
     200: AdminCloseOrderEnvelope;
 };
 export type SiteCloseAdministratorOrderResponse = SiteCloseAdministratorOrderResponses[keyof SiteCloseAdministratorOrderResponses];
+export type SiteConfirmAdministratorManualReceiptData = {
+    body: AdminConfirmReceiptRequest;
+    headers?: {
+        'X-Request-Id'?: string;
+        Origin?: string;
+    };
+    path: {
+        clientId: string;
+        orderId: ResourceId;
+    };
+    query?: never;
+    url: '/api/admin/v1/sites/{clientId}/orders/{orderId}/actions/confirm-receipt';
+};
+export type SiteConfirmAdministratorManualReceiptErrors = {
+    400: ErrorEnvelope;
+    401: ErrorEnvelope;
+    403: ErrorEnvelope;
+    404: ErrorEnvelope;
+    409: ErrorEnvelope;
+    413: ErrorEnvelope;
+    415: ErrorEnvelope;
+    422: ErrorEnvelope;
+};
+export type SiteConfirmAdministratorManualReceiptError = SiteConfirmAdministratorManualReceiptErrors[keyof SiteConfirmAdministratorManualReceiptErrors];
+export type SiteConfirmAdministratorManualReceiptResponses = {
+    200: AdminConfirmReceiptEnvelope;
+};
+export type SiteConfirmAdministratorManualReceiptResponse = SiteConfirmAdministratorManualReceiptResponses[keyof SiteConfirmAdministratorManualReceiptResponses];
 export type SiteListWebhookDeliveriesData = {
     body?: never;
     headers?: {

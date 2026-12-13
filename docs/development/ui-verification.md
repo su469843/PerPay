@@ -74,7 +74,7 @@ npm run test:ui -- --project core
 
 | 入口 | 覆盖范围 |
 | --- | --- |
-| [ci.yml](../../.github/workflows/ci.yml) | `npm run check`、依赖审计、分片 Chromium `core` |
+| [ci.yml](../../.github/workflows/ci.yml) | 版本号、OpenAPI、全量类型检查、全部 Node/后台回归测试、依赖审计、分片 Chromium `core`；`main` 分支以上检查全部通过后构建并推送 GHCR 镜像 |
 | [release.yml](../../.github/workflows/release.yml) | 版本号、OpenAPI、类型、单测、构建、依赖审计、Chromium `core` 及发布流水线 |
 | [container-validation.yml](../../.github/workflows/container-validation.yml) | Linux `amd64`/`arm64` 存储权限、Compose、备份与恢复验证 |
 | [支付宝 SDK 验证](../../scripts/validation/alipay-sdk/README.md) | SDK 适配器签名、验签、原始响应保存与传输限制（已纳入常规 Node 测试） |

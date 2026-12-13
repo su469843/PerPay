@@ -5,6 +5,7 @@ export interface OrderIdentitySummary {
   site_name: string | null;
   alipay_account_id: string | null;
   alipay_account_name: string | null;
+  alipay_account_confirmation_mode: "AUTO" | "MANUAL" | null;
   merchant_order_no: string;
   product_name: string;
   requested_amount_cents: number;
@@ -22,12 +23,15 @@ export function adminOrderIdentities(
   return database.read((db) => {
     const modern = db.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'sites'").get() !== undefined;
     const accounts = db.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'alipay_accounts'").get() !== undefined;
+    const confirmationMode = accounts &&
+      (db.prepare("PRAGMA table_info(alipay_accounts)").all() as { name: string }[]).some(column => column.name === "confirmation_mode");
     const placeholders = ids.map(() => "?").join(",");
     const rows = db
       .prepare(
         `SELECT o.order_id, o.api_client_id, ${modern ? "(SELECT json_extract(configuration, '$.name') FROM sites WHERE client_id = o.api_client_id)" : "NULL"} AS site_name,
       ${accounts ? "o.alipay_account_id" : "NULL"} AS alipay_account_id,
       ${accounts ? "(SELECT name FROM alipay_accounts WHERE account_id = o.alipay_account_id)" : "NULL"} AS alipay_account_name,
+      ${confirmationMode ? "(SELECT confirmation_mode FROM alipay_accounts WHERE account_id = o.alipay_account_id)" : "NULL"} AS alipay_account_confirmation_mode,
       o.merchant_order_no, o.product_name,
       o.requested_amount_cents, o.payable_amount_cents, o.received_amount_cents,
       (SELECT MAX(e.occurred_at) FROM order_events e WHERE e.order_id=o.order_id AND e.event_type='PAYMENT_CONFIRMED') AS confirmed

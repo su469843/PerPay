@@ -375,8 +375,18 @@ describe("complete local preview scenarios", () => {
       });
 
       await context.test("global ledger browsing groups historical sources and preserves real payment evidence", async () => {
-        const changes = () => Number(preview.database.read(connection => connection.prepare("SELECT total_changes() AS n").get()!.n));
-        const before = changes();
+        // Read-only checks compare business rows directly; background activity capture may flush
+        // unrelated telemetry while these requests are running.
+        const financialTables = [
+          "payment_orders", "order_events", "ledger_entries", "ledger_transactions", "ledger_postings",
+          "payment_matches", "match_candidates", "financial_operations", "financial_exceptions",
+          "ledger_conflicts", "outbox_events", "collection_profiles", "collection_profile_provider_accounts",
+          "alipay_accounts", "sites",
+        ];
+        const snapshot = () => preview.database.read(connection => JSON.stringify(financialTables.map(table =>
+          [table, connection.prepare(`SELECT * FROM "${table}" ORDER BY rowid`).all()]),
+        (_key, value: unknown) => typeof value === "bigint" ? value.toString() : value));
+        const before = snapshot();
         const entries = await all<AdminLedgerSummary>("/api/admin/v1/ledger/entries");
         const identities = entries.map(entry => entry.external_event_id);
         assert.equal(new Set(identities).size, entries.length, "A provider event must occur once across all pages");
@@ -420,7 +430,7 @@ describe("complete local preview scenarios", () => {
           const detail = await data<AdminLedgerDetail>("/api/admin/v1/ledger/entries/" + entryId);
           assert.ok(detail.matches.some(match => match.status === "REVERSED"), "Reversed payment evidence must stay visible");
         }
-        assert.equal(changes(), before, "Ledger reads must not mutate financial or collection data");
+        assert.equal(snapshot(), before, "Ledger reads must not mutate financial or collection data");
       });
 
       await context.test("financial exceptions, ledger conflicts, and reminder history have durable evidence", async () => {

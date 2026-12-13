@@ -12,7 +12,10 @@ export function collectionCandidates(
   if (!collection) return [];
   const candidates = collection.accounts.flatMap(candidate => {
     const account = accounts.find(account => account.id === candidate.account_id);
-    return account?.environment === "PRODUCTION" && account.enabled && account.configured && isProductionProvider(account.provider) && available(account.id)
+    // Manual accounts collect with a static code and are confirmed by an
+    // administrator, so they need no provider credentials to receive orders.
+    const confirmable = account?.confirmationMode === "MANUAL" || isProductionProvider(account?.provider);
+    return account?.environment === "PRODUCTION" && account.enabled && account.configured && confirmable && available(account.id)
       ? [{ account, weight: collection.mode === "WEIGHTED" ? candidate.weight : 1 }]
       : [];
   });

@@ -125,7 +125,9 @@ export function AlipayAccountList({ onSelect }: { onSelect?: (id: string) => voi
       const label = accountHealth(account);
       return <Badge variant={account.health?.collection_ready ? "secondary" : "outline"}>{label}</Badge>;
     } },
-    { id: "app", label: "App ID", cell: account => account.app_id ? <span className="font-mono text-xs">{account.app_id}</span> : <span className="text-muted-foreground">未配置</span> },
+    { id: "app", label: "App ID", cell: account => account.confirmation_mode === "MANUAL"
+      ? <span className="text-muted-foreground">手动确认</span>
+      : account.app_id ? <span className="font-mono text-xs">{account.app_id}</span> : <span className="text-muted-foreground">未配置</span> },
     { id: "sites", label: "关联网站", layout: "number", cell: account => account.sites.length ? (
       <Tooltip>
         <TooltipTrigger render={<Badge variant="secondary" tabIndex={0} className="tabular-nums" />}>
@@ -206,6 +208,7 @@ function accountConfiguration(account: AlipayAccount | null) {
   return {
     name: account?.name ?? "",
     enabled: account?.enabled ?? true,
+    confirmation_mode: account?.confirmation_mode ?? ("AUTO" as const),
     code_payload: account?.code_payload ?? "",
     app_id: account?.app_id ?? "",
     platform_public_key: account?.platform_public_key ?? "",
@@ -214,7 +217,7 @@ function accountConfiguration(account: AlipayAccount | null) {
 type AccountDraft = ReturnType<typeof accountConfiguration>;
 type AccountField = keyof AccountDraft | "private_key";
 const accountFieldLabels: Record<AccountField, string> = {
-  name: "账号名称", enabled: "接收新订单", code_payload: "收款码",
+  name: "账号名称", enabled: "接收新订单", confirmation_mode: "确认方式", code_payload: "收款码",
   app_id: "App ID", platform_public_key: "支付宝公钥", private_key: "导入的应用私钥",
 };
 type AccountConflict = { field: AccountField; local: string | boolean; remote: string | boolean };
@@ -229,6 +232,7 @@ function readCreatedAccount(value: unknown, operationId: string): AlipayAccount 
       typeof account.name !== "string" || !account.name || typeof account.enabled !== "boolean" ||
       !["PRODUCTION", "SANDBOX"].includes(String(account.environment)) ||
       !["code_payload", "app_id", "platform_public_key", "provider_account_key", "application_public_key", "application_key_fingerprint"].every(key => nullableText(account[key])) ||
+      !["AUTO", "MANUAL"].includes(String(account.confirmation_mode)) ||
       typeof account.configured !== "boolean" || typeof account.deletable !== "boolean" ||
       !Array.isArray(account.sites) || !account.sites.every(site => object(site) && typeof site.client_id === "string" && typeof site.name === "string") ||
       !timestamp(account.created_at) || !timestamp(account.updated_at) ||
@@ -349,7 +353,7 @@ export function AlipayAccountEditor({
     JSON.stringify(draft) !== JSON.stringify(accountConfiguration(saved)) ||
     privateKey !== "";
   const creating = tabbed && saved === null;
-  const readyToCheck = !tabbed || !!(draft.app_id.trim() && draft.platform_public_key.trim() && (privateKey.trim() || saved?.application_public_key));
+  const readyToCheck = !tabbed || draft.confirmation_mode === "MANUAL" || !!(draft.app_id.trim() && draft.platform_public_key.trim() && (privateKey.trim() || saved?.application_public_key));
   const showFormActions = (!tabbed || panel !== "usage" || dirty) && !(tabbed && !historical && panel === "application" && saved?.pending_application_key && !dirty);
   const clear = useDirtyDraft(dirty);
   const clearActivationDraft = useDirtyDraft(activationKey !== "");
@@ -707,9 +711,11 @@ export function AlipayAccountEditor({
   const lastCheck = historical ? null : check.data?.data ?? saved?.last_check;
   const checkFailure = historical ? undefined : check.error?.message ?? initialCheckFailure;
   const setupGaps = saved ? [
-    !saved.app_id && { label: "App ID", panel: "application", field: "alipay-app-id" },
-    !saved.application_public_key && { label: "应用密钥", panel: "application", field: "alipay-app-id" },
-    !saved.platform_public_key && { label: "支付宝公钥", panel: "application", field: "alipay-platform-key" },
+    ...(saved.confirmation_mode === "MANUAL" ? [] : [
+      !saved.app_id && { label: "App ID", panel: "application", field: "alipay-app-id" },
+      !saved.application_public_key && { label: "应用密钥", panel: "application", field: "alipay-app-id" },
+      !saved.platform_public_key && { label: "支付宝公钥", panel: "application", field: "alipay-platform-key" },
+    ]),
     !saved.code_payload && { label: "收款码", panel: "collection", field: null },
   ].filter((gap): gap is { label: string; panel: string; field: string | null } => !!gap) : [];
   const nextSetupGap = setupGaps[0];
@@ -864,7 +870,7 @@ export function AlipayAccountEditor({
         }}
         onSubmit={(event) => {
           event.preventDefault();
-          submitSave(!creating && readyToCheck);
+          submitSave(!creating && draft.confirmation_mode !== "MANUAL" && readyToCheck);
         }}
       >
         <FieldSet disabled={editingBlocked || historical}>
@@ -902,7 +908,9 @@ export function AlipayAccountEditor({
                   <FieldContent className="min-w-0">
                     <FieldLabel htmlFor="alipay-enabled">接收新订单</FieldLabel>
                     <FieldDescription>
-                      {saved?.configured ? "暂停只影响新订单，已有订单继续查账。" : "完成配置并通过查账后生效。"}
+                      {draft.confirmation_mode === "MANUAL"
+                        ? "暂停只影响新订单；已有订单仍可在订单详情手动确认收款。"
+                        : saved?.configured ? "暂停只影响新订单，已有订单继续查账。" : "完成配置并通过查账后生效。"}
                     </FieldDescription>
                   </FieldContent>
                   <Switch
@@ -910,6 +918,23 @@ export function AlipayAccountEditor({
                     checked={draft.enabled}
                     onCheckedChange={(value) => change("enabled", value)}
                   />
+                </Field>
+                <Field data-disabled={editingBlocked || historical || undefined}>
+                  <FieldLabel>确认方式</FieldLabel>
+                  <ToggleGroup aria-label="收款确认方式" variant="outline" className="max-w-full flex-wrap"
+                    value={[draft.confirmation_mode]}
+                    onValueChange={value => {
+                      const next = value[0];
+                      if (next === "AUTO" || next === "MANUAL") change("confirmation_mode", next);
+                    }}>
+                    <ToggleGroupItem value="AUTO" disabled={editingBlocked || historical || undefined}>自动查账</ToggleGroupItem>
+                    <ToggleGroupItem value="MANUAL" disabled={editingBlocked || historical || undefined}>手动确认</ToggleGroupItem>
+                  </ToggleGroup>
+                  <FieldDescription>
+                    {draft.confirmation_mode === "MANUAL"
+                      ? "只需上传收款码即可接单。买家付款后，在手机上核对到账，再于订单详情确认收款并通知网站。"
+                      : "需要配置开放平台应用，由服务端定时查账并自动确认收款。"}
+                  </FieldDescription>
                 </Field>
                 </FieldGroup>
                 </AccountPanel>
@@ -1089,7 +1114,7 @@ export function AlipayAccountEditor({
               <OverlayActions className={tabbed ? "w-full" : undefined}>
               <Button form={formId} type="submit" className={tabbed ? "h-auto min-h-8 min-w-0 whitespace-normal py-1.5 max-sm:flex-1" : undefined} disabled={editingBlocked || decoding || historical || (!saved && creation.conflict)}>
                 {saving && <Spinner data-icon="inline-start" />}
-                <span className="min-w-0">{saving ? "正在保存…" : creating ? "创建账号并继续" : readyToCheck ? "保存并测试连接" : "保存配置"}</span>
+                <span className="min-w-0">{saving ? "正在保存…" : creating ? "创建账号并继续" : readyToCheck && draft.confirmation_mode !== "MANUAL" ? "保存并测试连接" : "保存配置"}</span>
               </Button>
               {tabbed ? <DropdownMenu onOpenChange={open => { if (open) invalidDraftField.current = null; }}>
                 <DropdownMenuTrigger render={<Button type="button" variant="outline" size="icon" aria-label="更多账号操作" disabled={editingBlocked || historical} />}>

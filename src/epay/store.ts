@@ -218,15 +218,24 @@ export class EpayStore {
   /** The active settlement time stays fixed when checkout or refund state changes. */
   paymentConfirmedAt(orderId: string): number | null {
     return this.#database.read(connection => {
-      const row = connection.prepare(`SELECT operation.created_at
-        FROM payment_matches AS match
-        JOIN financial_operations AS operation ON operation.financial_operation_id = match.created_by_operation_id
-        JOIN payment_orders AS orders ON orders.order_id = match.order_id
-        WHERE match.order_id = ? AND match.match_role = 'PRIMARY_SETTLEMENT' AND match.status = 'SETTLED'
-          AND orders.payment_status = 'CONFIRMED'
-          AND operation.operation_type IN ('AUTO_SETTLEMENT', 'MANUAL_SETTLEMENT')`)
-        .get(orderId) as { created_at: number | bigint } | undefined;
-      return row ? safeInteger(row.created_at) : null;
+      const row = connection.prepare(`SELECT MIN(settled_at) AS settled_at FROM (
+          SELECT operation.created_at AS settled_at
+            FROM payment_matches AS match
+            JOIN financial_operations AS operation ON operation.financial_operation_id = match.created_by_operation_id
+            JOIN payment_orders AS orders ON orders.order_id = match.order_id
+           WHERE match.order_id = ? AND match.match_role = 'PRIMARY_SETTLEMENT' AND match.status = 'SETTLED'
+             AND orders.payment_status = 'CONFIRMED'
+             AND operation.operation_type IN ('AUTO_SETTLEMENT', 'MANUAL_SETTLEMENT')
+          UNION ALL
+          SELECT operation.created_at AS settled_at
+            FROM manual_payment_confirmations AS manual_confirmation
+            JOIN financial_operations AS operation ON operation.financial_operation_id = manual_confirmation.financial_operation_id
+            JOIN payment_orders AS orders ON orders.order_id = manual_confirmation.order_id
+           WHERE manual_confirmation.order_id = ? AND orders.payment_status = 'CONFIRMED'
+             AND operation.operation_type = 'MANUAL_CONFIRMATION'
+        )`)
+        .get(orderId, orderId) as { settled_at: number | bigint | null } | undefined;
+      return row?.settled_at === null || row?.settled_at === undefined ? null : safeInteger(row.settled_at);
     });
   }
 

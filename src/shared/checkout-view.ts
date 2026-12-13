@@ -215,6 +215,7 @@ function parseVerification(value: unknown): CheckoutVerification {
     state: item.state as CheckoutVerification["state"],
     requested_at: item.requested_at,
     retry_after_seconds: Number(item.retry_after_seconds),
+    ...(typeof item.manual === "boolean" ? { manual: item.manual } : {}),
   };
 }
 

@@ -9,6 +9,15 @@ export const alipayAccountIdSchema = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-
 // Persisted namespace: the older singleton service generated primary/source:
 // identities. Keep this distinction when ordering migrated ledger generations.
 export const ALIPAY_ACCOUNT_GENERATION_PREFIX = "alipay:";
+/**
+ * Manual collection accounts never call the Alipay provider, but their
+ * collection profiles still need a stable namespace. A reserved endpoint and
+ * key prefix keep these identities distinguishable from real applications.
+ */
+export const MANUAL_COLLECTION_PROVIDER_KEY_PREFIX = "manual:";
+export const MANUAL_COLLECTION_PROVIDER_ENDPOINT = "https://manual.invalid";
+export const confirmationModeSchema = z.enum(["AUTO", "MANUAL"]);
+export type ConfirmationMode = z.infer<typeof confirmationModeSchema>;
 const fields = {
   name: z.string().trim().min(1).max(80).regex(/^[^\u0000-\u001f\u007f-\u009f]+$/u),
   enabled: z.boolean(),
@@ -17,13 +26,18 @@ const fields = {
   app_id: z.string().trim().regex(/^[A-Za-z0-9._-]{1,64}$/).nullable(),
   platform_public_key: z.string().trim().min(1).max(16 * 1024).nullable().optional(),
   private_key: z.string().trim().min(1).max(16 * 1024).optional(),
+  confirmation_mode: confirmationModeSchema.default("AUTO"),
 };
 export const createAlipayAccountInputSchema = z.object({
   operation_id: z.uuidv4().optional(),
   ...fields, enabled: fields.enabled.default(true), code_payload: fields.code_payload.default(null),
   environment: fields.environment.default("PRODUCTION"), app_id: fields.app_id.default(null),
 }).strict();
-export const updateAlipayAccountInputSchema = z.object({ ...fields, revision: z.number().int().nonnegative() }).strict();
+export const updateAlipayAccountInputSchema = z.object({
+  ...fields,
+  confirmation_mode: confirmationModeSchema.optional(),
+  revision: z.number().int().nonnegative(),
+}).strict();
 export const alipayAccountRevisionSchema = z.object({ revision: z.number().int().nonnegative() }).strict();
 export type CreateAlipayAccountInput = z.input<typeof createAlipayAccountInputSchema>;
 export type UpdateAlipayAccountInput = z.input<typeof updateAlipayAccountInputSchema>;
@@ -38,6 +52,7 @@ export interface AlipayAccountSnapshot {
   readonly platformPublicKey: string | null;
   readonly providerAccountKey: string | null;
   readonly provider: ProviderSettings | null;
+  readonly confirmationMode: ConfirmationMode;
   readonly configured: boolean;
   readonly applicationKey: import("../settings/model.ts").ProviderApplicationKeyMaterial | null;
   readonly pendingApplicationKey: ProviderApplicationKeyChange | null;
@@ -54,6 +69,7 @@ export interface AlipayAccountView {
   readonly app_id: string | null;
   readonly platform_public_key: string | null;
   readonly provider_account_key: string | null;
+  readonly confirmation_mode: ConfirmationMode;
   readonly configured: boolean;
   readonly application_public_key: string | null;
   readonly application_key_fingerprint: string | null;

@@ -29,7 +29,11 @@ export function countAlipayAccountDomainViolations(connection: DatabaseSync): nu
     if (!alipayAccountIdSchema.safeParse(account.account_id).success) violations++;
   }
   const count = (sql: string) => Number((connection.prepare(sql).get() as {total:number|bigint}).total);
-  violations += count(`SELECT count(*) AS total FROM alipay_accounts AS account WHERE account.provider_account_key IS NOT NULL AND NOT EXISTS (
+  // Manual accounts own an inert namespace binding instead of a provider identity.
+  const automaticAccountsOnly = connection.prepare("PRAGMA table_info(alipay_accounts)").all().some(column => column.name === "confirmation_mode")
+    ? " AND account.confirmation_mode = 'AUTO'"
+    : "";
+  violations += count(`SELECT count(*) AS total FROM alipay_accounts AS account WHERE account.provider_account_key IS NOT NULL${automaticAccountsOnly} AND NOT EXISTS (
     SELECT 1 FROM alipay_account_generations AS generation JOIN provider_account_bindings AS binding USING(provider_account_key)
     WHERE generation.account_id=account.account_id AND generation.provider_account_key=account.provider_account_key
     AND binding.external_account_id=account.app_id AND binding.provider_endpoint=CASE account.environment WHEN 'PRODUCTION' THEN 'https://openapi.alipay.com' ELSE 'https://openapi-sandbox.dl.alipaydev.com' END)`);

@@ -62,6 +62,7 @@ import {
   type TrustedProxyPolicy,
 } from "../infrastructure/network/trusted-proxy.ts";
 import {
+  adminConfirmReceiptRequestSchema,
   checkoutStatusSchema,
   createOrderRequestSchema,
   merchantOrderNumberSchema,
@@ -75,6 +76,7 @@ import {
 } from "../orders/model.ts";
 import { digestCheckoutToken, isCanonicalCheckoutToken } from "../orders/checkout-token.ts";
 import { OrderError, type CreateOrderResult, type OrderErrorCode, type OrderService } from "../orders/service.ts";
+import { ManualConfirmationError, readManualConfirmation, type ManualConfirmation } from "../database/manual-confirmation-store.ts";
 import {
   financialDecisionRequestSchema,
   linkedFinancialDecisionRequestSchema,
@@ -1384,7 +1386,7 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
       return settingsAuditContext(context, dependencies);
     },
     requireReady: () => requirePaymentDatabaseReady(dependencies),
-    requireBackground: () => requirePaymentBackgroundReady(dependencies),
+    requireBackground: () => requirePaymentBackgroundReady(dependencies, { manualCollection: true }),
     rateLimit: context => {
       if (!publicCheckoutBudget.take(remoteAddress(context, dependencies.config.trustedProxy))) {
         throw new HttpApiError(429, "public_checkout_rate_limited", "请求过于频繁，请稍后重试。", 1);
@@ -1520,6 +1522,33 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
     });
   });
 
+  app.post("/api/admin/v1/orders/:orderId/actions/confirm-receipt", adminSession, financialWrite, async (context) => {
+    const orderId = requireOrderId(context.req.param("orderId"));
+    const body = await readJson(context, adminConfirmReceiptRequestSchema, MAX_JSON_BODY_BYTES);
+    const session = requireCurrentSession(context, dependencies.identity);
+    const confirmed = dependencies.orders.adminConfirmReceipt({
+      orderId,
+      expectedClientId: context.get("adminSiteId"),
+      operationId: body.operation_id,
+      receivedAmountCents: body.received_amount_cents,
+      paidAt: body.paid_at === undefined ? Date.now() : Date.parse(body.paid_at),
+      note: body.note ?? null,
+      actorId: session.session.username,
+    });
+    notifyWebhookAvailable(dependencies, context);
+    return context.json({
+      data: {
+        order: {
+          ...serializeAdminOrderDetail(confirmed.order, dependencies.database, dependencies.reconciliation),
+          refund_mark: adminRefundMarks(dependencies.database, [confirmed.order.orderId]).get(confirmed.order.orderId)!,
+          refund_mark_history: adminRefundMarkHistory(dependencies.database, confirmed.order.orderId),
+        },
+        confirmation: serializeManualConfirmation(confirmed.confirmation),
+        replayed: confirmed.replayed,
+      },
+    });
+  });
+
   app.get("/api/admin/v1/settings/admin-access", adminSession, context => {
     const settings = requireSettingsService(dependencies).publicView();
     const source = remoteAddress(context, dependencies.config.trustedProxy);
@@ -1612,7 +1641,7 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
         amount_cents: body.amount_cents,
         product_name: productName,
         note: null,
-      }, () => requirePaymentBackgroundReady(dependencies));
+      }, () => requirePaymentBackgroundReady(dependencies, { manualCollection: true }));
       let result: CreateOrderResult;
       try {
         result = createTestOrder("测试订单");
@@ -2345,7 +2374,7 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
     const request = parseJsonBytes(context.get("apiRawBody"), createOrderRequestSchema);
     const result = scopedOrders(dependencies, context).create(
       request,
-      () => requirePaymentBackgroundReady(dependencies),
+      () => requirePaymentBackgroundReady(dependencies, { manualCollection: true }),
     );
     try {
       dependencies.onOrderAvailable?.(result.order.orderId);
@@ -2415,9 +2444,23 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
     let verification = dependencies.checkoutVerification?.(orderId);
     if (checkout.checkout.status === "OPEN" && checkout.payment.status === "UNPAID") {
       requirePaymentEntryReady(dependencies, orderId);
-      if (!dependencies.requestCheckoutVerification) throw new HttpApiError(503, "system_not_ready", "暂时无法发起付款核实");
-      try { verification = dependencies.requestCheckoutVerification(orderId); }
-      catch { throw new HttpApiError(503, "system_not_ready", "付款核实暂时不可用，请稍后重试"); }
+      if (dependencies.alipayAccounts?.confirmationMode(
+        dependencies.orders.adminGet(orderId).alipayAccountId,
+      ) === "MANUAL") {
+        // Manual accounts are confirmed by the merchant after checking the
+        // phone statement; there is no provider scan to request.
+        verification = {
+          id: `manual:${orderId}`,
+          state: "WAITING",
+          requested_at: new Date(dependencies.clock?.() ?? Date.now()).toISOString(),
+          retry_after_seconds: 10,
+          manual: true,
+        };
+      } else {
+        if (!dependencies.requestCheckoutVerification) throw new HttpApiError(503, "system_not_ready", "暂时无法发起付款核实");
+        try { verification = dependencies.requestCheckoutVerification(orderId); }
+        catch { throw new HttpApiError(503, "system_not_ready", "付款核实暂时不可用，请稍后重试"); }
+      }
       checkout = publicCheckout(dependencies, token);
     }
     const pending = checkout.checkout.status === "OPEN" && checkout.payment.status === "UNPAID" && verification && !["COMPLETED", "FAILED"].includes(verification.state);
@@ -2450,7 +2493,7 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
       let code: string | null = null;
       try {
         dependencies.sites.checkOrderAdmission(clientId, dependencies.clock?.() ?? Date.now());
-        requirePaymentEntryReady(dependencies);
+        requirePaymentEntryReady(dependencies, undefined, { manualCollection: true });
         if (dependencies.accountHealth && !site.configuration.collection?.accounts.some(account => dependencies.accountHealth!(account.account_id).collectionReady)) {
           throw new HttpApiError(503, "alipay_accounts_unavailable", "这个网站的收款账号当前都不可用。");
         }
@@ -2551,6 +2594,14 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
         context.header("retry-after", String(error.retryAfterSeconds));
       }
       return errorResponse(context, orderStatus(error.code), error.code, error.message);
+    }
+    if (error instanceof ManualConfirmationError) {
+      const status = error.code === "manual_confirmation_not_found"
+        ? 404
+        : error.code === "manual_confirmation_conflict"
+          ? 409
+          : 422;
+      return errorResponse(context, status, error.code, error.message);
     }
     if (error instanceof ReconciliationError) {
       return errorResponse(
@@ -3251,8 +3302,9 @@ async function systemStatus(dependencies: AppDependencies, administrator = false
   const manualScan = administrator ? currentLedgerManualScan(dependencies, database.ok) : undefined;
   const backup = await currentBackupHealth(dependencies);
   const configured = dependencies.identity.isInitialized() && runtime.configured;
+  const manualCollection = dependencies.alipayAccounts?.hasManualCollection() === true;
   const ready = database.ok && configured && !runtime.transitioning &&
-    collection.ready && confirmation.ready;
+    (collection.ready || manualCollection) && (confirmation.ready || manualCollection);
   const degraded = ready && (
     isBackgroundHealthDegraded(ledger, collection.ready) ||
     isBackgroundHealthDegraded(reconciliation) ||
@@ -3473,9 +3525,24 @@ function confirmationFreshness(
   };
 }
 
-function requirePaymentEntryReady(dependencies: AppDependencies, orderId?: string): void {
+function requirePaymentEntryReady(
+  dependencies: AppDependencies,
+  orderId?: string,
+  options: { readonly manualCollection?: boolean } = {},
+): void {
   requirePaymentDatabaseReady(dependencies);
-  requirePaymentBackgroundReady(dependencies);
+  if (orderId) {
+    const order = dependencies.orders.adminGet(orderId);
+    if (dependencies.alipayAccounts?.confirmationMode(order.alipayAccountId) === "MANUAL") {
+      // A manual account is confirmed by an administrator, so checkout stays
+      // available without a fresh provider scan.
+      if (!dependencies.identity.isInitialized()) {
+        throw new HttpApiError(503, "system_not_configured", "收款系统尚未完成配置", 5);
+      }
+      return;
+    }
+  }
+  requirePaymentBackgroundReady(dependencies, options);
   if (orderId && dependencies.accountHealth) {
     const order = dependencies.orders.adminGet(orderId);
     const health = dependencies.accountHealth(order.alipayAccountId);
@@ -3500,7 +3567,10 @@ function requirePaymentDatabaseReady(dependencies: AppDependencies): void {
   }
 }
 
-function requirePaymentBackgroundReady(dependencies: AppDependencies): void {
+function requirePaymentBackgroundReady(
+  dependencies: AppDependencies,
+  options: { readonly manualCollection?: boolean } = {},
+): void {
   const runtime = currentRuntimeStatus(dependencies);
   if (!dependencies.identity.isInitialized() || (!dependencies.accountHealth && !runtime.configured)) {
     throw new HttpApiError(
@@ -3510,6 +3580,9 @@ function requirePaymentBackgroundReady(dependencies: AppDependencies): void {
       5,
     );
   }
+  // Manual accounts accept orders already; their confirmation never waits for
+  // a provider scan. Automatic orders remain gated by their own account health.
+  if (options.manualCollection && dependencies.alipayAccounts?.hasManualCollection()) return;
   const retryAfterSeconds = Math.max(
     1,
     Math.ceil((runtime.scanIntervalMilliseconds ?? 5_000) / 1_000),
@@ -4425,8 +4498,10 @@ function serializeAdminOrderDetail(order: AdminOrderDetailProjection, database: 
   return {
     ...serializeAdminOrderSummary(order),
     site_name: identity.site_name,
+    alipay_account_confirmation_mode: identity.alipay_account_confirmation_mode,
     note: order.note,
     notification: { notify_url: order.notification.notifyUrl },
+    manual_confirmation: serializeManualConfirmation(readManualConfirmation(database, order.orderId)),
     events: order.events.map((event) => ({
       event_id: event.eventId,
       sequence: event.sequence,
@@ -4435,6 +4510,18 @@ function serializeAdminOrderDetail(order: AdminOrderDetailProjection, database: 
       details: parseStrictJson(Buffer.from(event.detailsJson, "utf8")),
     })),
     reconciliation: financialContext,
+  };
+}
+
+function serializeManualConfirmation(confirmation: ManualConfirmation | null) {
+  if (confirmation === null) return null;
+  return {
+    confirmation_id: confirmation.confirmationId,
+    received_amount_cents: confirmation.receivedAmountCents,
+    paid_at: new Date(confirmation.paidAt).toISOString(),
+    note: confirmation.note,
+    actor_id: confirmation.actorId,
+    created_at: new Date(confirmation.createdAt).toISOString(),
   };
 }
 

@@ -48,7 +48,7 @@ it("upgrades an actual schema 37 database without changing active or pending acc
     assert.equal(Number(upgraded.read(db => db.prepare("SELECT max(version) AS version FROM schema_migrations").get()!.version)), DATABASE_COMPATIBILITY.maximum);
     assert.equal(Number(upgraded.read(db => db.prepare("SELECT COUNT(*) AS n FROM audit_event_context").get()!.n)), 0);
     assert.deepEqual(upgraded.read(db => db.prepare("SELECT * FROM alipay_accounts ORDER BY account_id").all().map(account => ({ ...account }))),
-      beforeAccounts.map(account => ({ ...account, deleted_at: null })));
+      beforeAccounts.map(account => ({ ...account, deleted_at: null, confirmation_mode: "AUTO" })));
     for (const table of preservedTables) assert.deepEqual(upgraded.read(db => db.prepare(`SELECT * FROM ${table} ORDER BY rowid`).all()), before.get(table), table);
     assert.deepEqual(upgraded.read(db => db.prepare("SELECT * FROM schema_migrations WHERE version <= 37 ORDER BY version").all()), previousMigrations);
     const accounts = new AlipayAccountStore(upgraded, keyMaster);

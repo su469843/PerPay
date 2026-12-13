@@ -72,6 +72,8 @@ import {
   financialExceptionResolutionFingerprint,
   financialOperationEvidence,
   financialOperationFingerprint,
+  manualConfirmationOperationEvidence,
+  manualConfirmationOperationFingerprint,
   manualSettlementEvidence,
   outboxPayloadFingerprint,
   refundRecordEvidence,
@@ -1950,6 +1952,7 @@ function countReconciliationDomainViolations(connection: DatabaseSync): number {
     connection,
     "collection_profile_provider_accounts",
   );
+  const hasManualConfirmations = tableExists(connection, "manual_payment_confirmations");
   const candidateProviderJoin = hasProviderAccountGenerations
     ? `LEFT JOIN collection_profile_provider_accounts AS profile_provider
          ON profile_provider.profile_id = profile.profile_id`
@@ -2195,6 +2198,14 @@ function countReconciliationDomainViolations(connection: DatabaseSync): number {
                   (SELECT COUNT(*) FROM payment_matches AS active
                     WHERE active.order_id = orders.order_id
                       AND active.status = 'SETTLED') != 1
+                  ${hasManualConfirmations ? `AND NOT (
+                    orders.payment_basis = 'MANUAL' AND
+                    EXISTS (SELECT 1 FROM manual_payment_confirmations AS manual_confirmation
+                             WHERE manual_confirmation.order_id = orders.order_id) AND
+                    NOT EXISTS (SELECT 1 FROM payment_matches AS manual_match
+                                 WHERE manual_match.order_id = orders.order_id
+                                   AND manual_match.status = 'SETTLED')
+                  )` : ""}
                 )
              OR (
                   orders.payment_status IN ('UNPAID', 'DISPUTED') AND
@@ -2343,7 +2354,15 @@ function countReconciliationDomainViolations(connection: DatabaseSync): number {
                  WHERE ledger_transaction.financial_operation_id = operation.financial_operation_id) != 1 OR
                (SELECT COUNT(*) FROM outbox_events AS outbox
                  WHERE outbox.financial_operation_id = operation.financial_operation_id) != 1
-             ))`,
+             ))
+         ${hasManualConfirmations ? `OR (operation.operation_type = 'MANUAL_CONFIRMATION' AND (
+               (SELECT COUNT(*) FROM manual_payment_confirmations AS manual_confirmation
+                 WHERE manual_confirmation.financial_operation_id = operation.financial_operation_id) != 1 OR
+               (SELECT COUNT(*) FROM ledger_transactions AS ledger_transaction
+                 WHERE ledger_transaction.financial_operation_id = operation.financial_operation_id) != 0 OR
+               (SELECT COUNT(*) FROM outbox_events AS outbox
+                 WHERE outbox.financial_operation_id = operation.financial_operation_id) != 1
+             ))` : ""}`,
     "financial operation",
   );
 
@@ -2366,7 +2385,7 @@ function countReconciliationDomainViolations(connection: DatabaseSync): number {
               operation.created_at != event.occurred_at OR
               NOT (
                 (event.event_type = 'PAYMENT_CONFIRMED' AND
-                 operation.operation_type IN ('AUTO_SETTLEMENT', 'MANUAL_SETTLEMENT')) OR
+                 operation.operation_type IN ('AUTO_SETTLEMENT', 'MANUAL_SETTLEMENT', 'MANUAL_CONFIRMATION')) OR
                 (event.event_type = 'PAYMENT_DISPUTED' AND
                  operation.operation_type = 'REVERSE_SETTLEMENT') OR
                 (event.event_type = 'REFUND_UPDATED' AND
@@ -2391,7 +2410,7 @@ function countReconciliationDomainViolations(connection: DatabaseSync): number {
            FROM financial_operations AS operation
           WHERE operation.operation_type IN (
                   'AUTO_SETTLEMENT',
-                  'MANUAL_SETTLEMENT', 'REVERSE_SETTLEMENT', 'RECORD_REFUND'
+                  'MANUAL_SETTLEMENT', 'MANUAL_CONFIRMATION', 'REVERSE_SETTLEMENT', 'RECORD_REFUND'
                 )
             AND (
               operation.order_id IS NULL OR
@@ -2404,7 +2423,7 @@ function countReconciliationDomainViolations(connection: DatabaseSync): number {
                   AND event.occurred_at = operation.created_at
                   AND (
                     (event.event_type = 'PAYMENT_CONFIRMED' AND
-                     operation.operation_type IN ('AUTO_SETTLEMENT', 'MANUAL_SETTLEMENT')) OR
+                     operation.operation_type IN ('AUTO_SETTLEMENT', 'MANUAL_SETTLEMENT', 'MANUAL_CONFIRMATION')) OR
                     (event.event_type = 'PAYMENT_DISPUTED' AND
                      operation.operation_type = 'REVERSE_SETTLEMENT') OR
                     (event.event_type = 'REFUND_UPDATED' AND
@@ -3762,6 +3781,23 @@ function countReconciliationCryptographicDomainViolations(connection: DatabaseSy
     }>) {
     try {
       const evidence = parseIntegrityJsonObject(row.request_json);
+      if (row.operation_type === "MANUAL_CONFIRMATION") {
+        const manualInput = {
+          actorId: requireIntegrityString(row.actor_id, "manual confirmation actor"),
+          orderId: requireIntegrityString(row.order_id, "manual confirmation order"),
+          confirmationId: requireIntegrityString(evidence.confirmation_id, "manual confirmation ID"),
+          receivedAmountCents: integritySafeInteger(evidence.received_amount_cents, "manual received amount"),
+          paidAt: integritySafeInteger(evidence.paid_at, "manual paid time"),
+          note: nullableIntegrityString(evidence.note, "manual confirmation note"),
+        };
+        if (
+          row.request_json !== JSON.stringify(manualConfirmationOperationEvidence(manualInput)) ||
+          row.request_fingerprint !== manualConfirmationOperationFingerprint(manualInput)
+        ) {
+          violations += 1;
+        }
+        continue;
+      }
       const candidateId = nullableIntegrityString(evidence.candidate_id, "operation candidate ID");
       const paymentMatchId = nullableIntegrityString(
         evidence.payment_match_id,

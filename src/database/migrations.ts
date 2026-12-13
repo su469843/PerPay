@@ -13,6 +13,7 @@ import { EVIDENCE_PAYLOAD_SCHEMA_SQL } from "../ledger/evidence-payload-schema.t
 import { HISTORY_ARCHIVE_SCHEMA_SQL } from "../archive/schema.ts";
 import { REQUEST_CHECKPOINT_ARCHIVE_SCHEMA_SQL } from "../ledger/request-checkpoint-archive-schema.ts";
 import { ZERO_AMOUNT_OFFSET_SCHEMA_SQL } from "../orders/zero-offset-schema.ts";
+import { MANUAL_CONFIRMATION_SCHEMA_SQL } from "./manual-confirmation-schema.ts";
 
 export interface Migration {
   readonly version: number;
@@ -5083,5 +5084,10 @@ export const migrations: readonly Migration[] = [
       VALUES ('site_display_schema_version', '2', strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
       ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at;
     `,
+  },
+  {
+    version: 53,
+    name: "manual_receipt_confirmation",
+    sql: MANUAL_CONFIRMATION_SCHEMA_SQL,
   },
 ] as const;

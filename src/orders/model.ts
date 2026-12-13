@@ -142,6 +142,23 @@ export const merchantOrderNumberSchema = z
     },
   );
 
+/** Administrator-declared receipt facts for manual collection accounts. */
+export const adminConfirmReceiptRequestSchema = z
+  .object({
+    operation_id: z.uuidv4(),
+    received_amount_cents: z.number().int().min(1).max(9_999_999_999),
+    paid_at: z
+      .string()
+      .trim()
+      .min(1)
+      .refine((value) => Number.isFinite(Date.parse(value)), "付款时间无效")
+      .optional(),
+    note: orderNoteSchema.nullable().optional(),
+  })
+  .strict();
+
+export type AdminConfirmReceiptRequest = z.infer<typeof adminConfirmReceiptRequestSchema>;
+
 export const createOrderRequestSchema = z
   .object({
     idempotency_key: idempotencyKeySchema,

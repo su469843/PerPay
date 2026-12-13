@@ -15,8 +15,7 @@ import {
   type StoredAdminOrder,
   type StoredAdminOrderDetail,
   type StoredOrderAggregate,
-  type SyncCollectionProfileResult,
-} from "../database/order-store.ts";
+  type SyncCollectionProfileResult,} from "../database/order-store.ts";
 import { digestCheckoutToken, isCanonicalCheckoutToken } from "./checkout-token.ts";
 import { fingerprintCollectionCodeProfile } from "./collection-profile.ts";
 import { prepareReturnUrl, ReturnUrlError, type ReturnUrlErrorCode } from "./return-url.ts";
@@ -34,6 +33,11 @@ import {
   type RuntimeSettingsSnapshot,
   type InstanceRuntimeSettingsSnapshot,
 } from "../settings/model.ts";
+import {
+  confirmManualPayment,
+  readManualConfirmation,
+  type ManualConfirmation,
+} from "../database/manual-confirmation-store.ts";
 import {
   digestIdempotencyKey,
   fingerprintCreateOrderRequest,
@@ -338,6 +342,47 @@ export class OrderService {
       order: this.#projectAdminOrderDetail(result.order),
       replayed: result.replayed,
     };
+  }
+
+  /**
+   * Records an administrator-declared receipt for a manual collection account.
+   * The order, its confirmation evidence and the merchant notification commit
+   * in one transaction, so a retried dialog cannot confirm twice.
+   */
+  adminConfirmReceipt(input: {
+    readonly orderId: string;
+    readonly expectedClientId?: string | undefined;
+    readonly operationId: string;
+    readonly receivedAmountCents: number;
+    readonly paidAt: number;
+    readonly note: string | null;
+    readonly actorId: string;
+  }): {
+    readonly order: AdminOrderDetailProjection;
+    readonly confirmation: ManualConfirmation;
+    readonly replayed: boolean;
+  } {
+    const result = confirmManualPayment(this.#database, {
+      orderId: input.orderId,
+      ...(input.expectedClientId === undefined ? {} : { expectedClientId: input.expectedClientId }),
+      operationId: input.operationId,
+      receivedAmountCents: input.receivedAmountCents,
+      paidAt: input.paidAt,
+      note: input.note,
+      actorId: input.actorId,
+      now: this.#physicalClock?.(),
+    });
+    const order = this.#runStoreOperation(() => this.#store.adminOrderById(input.orderId));
+    if (!order) throw orderNotFound();
+    return {
+      order: this.#projectAdminOrderDetail(order),
+      confirmation: result.confirmation,
+      replayed: result.replayed,
+    };
+  }
+
+  adminManualConfirmation(orderId: string): ManualConfirmation | null {
+    return readManualConfirmation(this.#database, orderId);
   }
 
   publicCheckoutOrderId(token: string): string {

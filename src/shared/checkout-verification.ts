@@ -9,4 +9,6 @@ export interface CheckoutVerification {
   state: CheckoutVerificationState;
   requested_at: string;
   retry_after_seconds: number;
+  /** The merchant confirms this receipt manually instead of scanning a statement. */
+  manual?: boolean;
 }

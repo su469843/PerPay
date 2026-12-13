@@ -16,7 +16,7 @@ concurrency:
 jobs:
   check:
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 40
     steps:
       - name: Check out source
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -32,8 +32,24 @@ jobs:
       - name: Install dependencies
         run: npm ci --ignore-scripts
 
-      - name: Run all checks
-        run: npm run check
+      - name: Verify the version and API contract
+        run: |
+          npm run check:version
+          npm run api:check
+
+      - name: Type-check the server and both web applications
+        run: npm run typecheck
+
+      - name: Build the server and web applications
+        run: npm run build
+
+      # The test globs cover every suite, including manual receipt confirmation,
+      # migrations, HTTP contracts, and the admin UI regression tests.
+      - name: Run every Node regression test
+        run: npm run test:node
+
+      - name: Run every admin UI regression test
+        run: npm run test:admin
 
       - name: Audit all locked dependencies
         run: npm audit --audit-level=high
@@ -65,3 +81,60 @@ jobs:
           path: .ui-audit/runs/
           include-hidden-files: true
           retention-days: 7
+
+  container:
+    name: Publish main container
+    needs: [check, ui]
+    if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Check out the verified commit
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Use the pinned Node.js release
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 24.22.1
+
+      - name: Read the application version
+        id: app
+        run: echo "version=$(node -p "require('./package.json').version")" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Buildx
+        uses: docker/setup-buildx-action@bb05f3f5519dd87d3ba754cc423b652a5edd6d2c # v4.2.0
+        with:
+          version: v0.36.1
+          cache-binary: false
+          driver-opts: image=moby/buildkit:v0.32.2@sha256:28a898719c18a33f4e8000685287fa36fd0dd9560c6440227d3a732d79bb41d8
+
+      - name: Log in to GHCR
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # CI must be fully green before this job starts. A successful build is
+      # pushed directly to the repository container registry.
+      - name: Build and push the main image
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+        with:
+          context: .
+          platforms: linux/amd64
+          push: true
+          tags: |
+            ghcr.io/mashiro0619/perpay:main
+            ghcr.io/mashiro0619/perpay:sha-${{ github.sha }}
+          build-args: APP_VERSION=${{ steps.app.outputs.version }}
+          labels: |
+            org.opencontainers.image.version=${{ steps.app.outputs.version }}
+            org.opencontainers.image.revision=${{ github.sha }}
+          cache-from: type=gha,scope=ci-main-amd64
+          cache-to: type=gha,mode=max,scope=ci-main-amd64
+          provenance: false

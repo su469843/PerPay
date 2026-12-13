@@ -15,18 +15,24 @@ import {
 } from "../settings/model.ts";
 import { SettingsError, type SettingsAuditContext } from "../settings/store.ts";
 import { SettingsFieldError } from "../settings/validation.ts";
-import { ALIPAY_ACCOUNT_GENERATION_PREFIX, AlipayAccountError, alipayAccountIdSchema, assertProductionAlipayEnvironment, type AlipayAccountSnapshot, type AlipayAccountView } from "./model.ts";
+import { ALIPAY_ACCOUNT_GENERATION_PREFIX, AlipayAccountError, MANUAL_COLLECTION_PROVIDER_ENDPOINT, MANUAL_COLLECTION_PROVIDER_KEY_PREFIX, alipayAccountIdSchema, assertProductionAlipayEnvironment, type AlipayAccountSnapshot, type AlipayAccountView } from "./model.ts";
 import { collectionCodeError, collectionCodeId } from "../shared/collection-code.ts";
 import { verifyAlipayAccountSecrets } from "./integrity.ts";
 
 type Int = number | bigint;
-const ACCOUNT_AUDIT_FIELDS = ["name", "enabled", "code_payload", "environment", "app_id", "deleted", "private_key", "public_key", "pending_private_key"];
+const ACCOUNT_AUDIT_FIELDS = ["name", "enabled", "code_payload", "environment", "app_id", "confirmation_mode", "deleted", "private_key", "public_key", "pending_private_key"];
 const accountAuditSnapshots = new AsyncLocalStorage<{ connection: DatabaseSync; before: Record<string, unknown> }>();
+function hasConfirmationModeColumn(db: DatabaseSync): boolean {
+  return Boolean(db.prepare("SELECT 1 FROM pragma_table_info('alipay_accounts') WHERE name = 'confirmation_mode'").get());
+}
 function accountAuditView(db: DatabaseSync, id: string): Record<string, unknown> {
-  const row = db.prepare("SELECT name, enabled, code_payload, environment, app_id, deleted_at FROM alipay_accounts WHERE account_id = ?").get(id);
+  const hasConfirmationMode = hasConfirmationModeColumn(db);
+  const row = db.prepare(`SELECT name, enabled, code_payload, environment, app_id,
+    ${hasConfirmationMode ? "confirmation_mode" : "'AUTO' AS confirmation_mode"}, deleted_at
+    FROM alipay_accounts WHERE account_id = ?`).get(id);
   if (!row) return {};
   const view: Record<string, unknown> = { name: row.name, enabled: Number(row.enabled) === 1, code_payload: row.code_payload,
-    environment: row.environment, app_id: row.app_id, deleted: row.deleted_at !== null, private_key: null, public_key: null, pending_private_key: null };
+    environment: row.environment, app_id: row.app_id, confirmation_mode: row.confirmation_mode, deleted: row.deleted_at !== null, private_key: null, public_key: null, pending_private_key: null };
   for (const entry of db.prepare("SELECT secret_name, secret_fingerprint FROM alipay_account_secrets WHERE account_id = ?").all(id)) {
     if (entry.secret_name === "private_key" || entry.secret_name === "public_key") view[entry.secret_name] = entry.secret_fingerprint;
   }
@@ -35,7 +41,8 @@ function accountAuditView(db: DatabaseSync, id: string): Record<string, unknown>
 }
 interface AccountRow {
   account_id:string; revision:Int; name:string; enabled:Int; code_payload:string|null;
-  environment:"PRODUCTION"|"SANDBOX"; app_id:string|null; provider_account_key:string|null; created_at:Int; updated_at:Int;
+  environment:"PRODUCTION"|"SANDBOX"; app_id:string|null; provider_account_key:string|null;
+  confirmation_mode:"AUTO"|"MANUAL"; created_at:Int; updated_at:Int;
 }
 interface SecretRow {secret_version:Int;cipher_version:Int;nonce:Uint8Array;ciphertext:Uint8Array;authentication_tag:Uint8Array;secret_fingerprint:string}
 interface ChangeRow {
@@ -46,7 +53,8 @@ interface ChangeRow {
 }
 export interface AccountWrite {
   readonly name:string;readonly enabled:boolean;readonly code_payload:string|null;readonly environment:"PRODUCTION"|"SANDBOX";
-  readonly app_id:string|null;readonly platform_public_key?:string|null|undefined;readonly private_key?:string|undefined;
+  readonly app_id:string|null;readonly confirmation_mode?:"AUTO"|"MANUAL"|undefined;
+  readonly platform_public_key?:string|null|undefined;readonly private_key?:string|undefined;
 }
 function encrypted(row: Pick<SecretRow,"cipher_version"|"nonce"|"ciphertext"|"authentication_tag">):EncryptedSecret {
   return {cipherVersion:Number(row.cipher_version) as 1,nonce:Buffer.from(row.nonce),ciphertext:Buffer.from(row.ciphertext),authenticationTag:Buffer.from(row.authentication_tag)};
@@ -74,6 +82,21 @@ export class AlipayAccountStore {
       return row?this.#change(row):null;
     });
   }
+  /** Lightweight lookups used by checkout gating; they never decrypt secrets. */
+  confirmationMode(id:string):"AUTO"|"MANUAL"|null {
+    return this.#database.read(db=>{
+      if(!hasConfirmationModeColumn(db)) return "AUTO";
+      const row=db.prepare("SELECT confirmation_mode FROM alipay_accounts WHERE account_id=? AND deleted_at IS NULL").get(id) as {confirmation_mode:"AUTO"|"MANUAL"}|undefined;
+      return row?.confirmation_mode??null;
+    });
+  }
+  hasManualCollection():boolean {
+    return this.#database.read(db=>{
+      if(!hasConfirmationModeColumn(db)) return false;
+      return Boolean(db.prepare(`SELECT 1 FROM alipay_accounts
+        WHERE deleted_at IS NULL AND enabled=1 AND confirmation_mode='MANUAL' AND code_payload IS NOT NULL LIMIT 1`).get());
+    });
+  }
   assertProviderSwitchAllowed(id:string,now=Date.now()):void {
     this.#database.read(db=>{
       if(db.prepare("SELECT 1 FROM payment_orders WHERE alipay_account_id=? AND checkout_status='OPEN' AND payment_status='UNPAID' AND expires_at>? LIMIT 1").get(id,now)) {
@@ -90,7 +113,8 @@ export class AlipayAccountStore {
       const rows=db.prepare(`SELECT generation.provider_account_key,binding.external_account_id,binding.provider_endpoint,
         generation.created_at,account.provider_account_key AS current_key FROM alipay_account_generations AS generation
         JOIN provider_account_bindings AS binding USING(provider_account_key) JOIN alipay_accounts AS account USING(account_id)
-        ORDER BY generation.created_at,generation.provider_account_key`).all() as Array<{provider_account_key:string;external_account_id:string;provider_endpoint:string;created_at:Int;current_key:string|null}>;
+        WHERE binding.provider_endpoint != ?
+        ORDER BY generation.created_at,generation.provider_account_key`).all(MANUAL_COLLECTION_PROVIDER_ENDPOINT) as Array<{provider_account_key:string;external_account_id:string;provider_endpoint:string;created_at:Int;current_key:string|null}>;
       return rows.map(row=>({provider_account_key:row.provider_account_key,app_id:row.external_account_id,
         environment:row.provider_endpoint===providerEndpoint("SANDBOX")?"SANDBOX":"PRODUCTION",
         activated_at:new Date(Number(row.created_at)).toISOString(),active:row.current_key===row.provider_account_key&&row.provider_endpoint===PRODUCTION_PROVIDER_ENDPOINT}));
@@ -105,7 +129,7 @@ export class AlipayAccountStore {
       return {
         id,revision:account.revision,name:account.name,enabled:account.enabled,code_payload:account.codePayload,
         environment:account.environment,app_id:account.appId,platform_public_key:account.platformPublicKey,
-        provider_account_key:account.providerAccountKey,configured:account.configured,
+        provider_account_key:account.providerAccountKey,confirmation_mode:account.confirmationMode,configured:account.configured,
         application_public_key:account.applicationKey?.uploadPublicKey??null,application_key_fingerprint:account.applicationKey?.fingerprint??null,
         pending_application_key:pending?.key?{change_id:pending.changeId,public_key:pending.key.uploadPublicKey,fingerprint:pending.newFingerprint,
           app_id:pending.appId!,environment:pending.environment!,created_at:new Date(pending.createdAt).toISOString()}:null,
@@ -117,11 +141,12 @@ export class AlipayAccountStore {
   }
   create(input:AccountWrite & { readonly operation_id?: string | undefined },audit:SettingsAuditContext):AlipayAccountView {
     assertProductionAlipayEnvironment(input.environment);
+    const confirmationMode=input.confirmation_mode??"AUTO";
     const id="alipay_"+(input.operation_id??randomUUID());
     // Canonical fields bind retries without retaining another copy of key material.
     const fingerprint=createHash("sha256").update(JSON.stringify({
       name:input.name,enabled:input.enabled,code_payload:input.code_payload,
-      environment:input.environment,app_id:input.app_id,
+      environment:input.environment,app_id:input.app_id,confirmation_mode:confirmationMode,
       platform_public_key:input.platform_public_key??null,private_key:input.private_key??null,
     })).digest("hex");
     this.#write(id, db=>{
@@ -135,10 +160,12 @@ export class AlipayAccountStore {
         }
       }
       this.#assertUnique(db,id,input);
-      const now=Date.now();
-      const providerKey=input.app_id?this.#newBinding(db,input,now):null;
-      db.prepare(`INSERT INTO alipay_accounts(account_id,revision,name,enabled,code_payload,environment,app_id,provider_account_key,created_at,updated_at)
-        VALUES (?,0,?,?,?,?,?,?,?,?)`).run(id,input.name,Number(input.enabled),input.code_payload,input.environment,input.app_id,providerKey,now,now);
+      const now=Date.now(), hasMode=hasConfirmationModeColumn(db);
+      const mode=hasMode?confirmationMode:"AUTO";
+      const providerKey=input.app_id?this.#newBinding(db,input,now)
+        :mode==="MANUAL"?this.#newManualBinding(db,id,now):null;
+      db.prepare(`INSERT INTO alipay_accounts(account_id,revision,name,enabled,code_payload,environment,app_id,provider_account_key,${hasMode?"confirmation_mode,":""}created_at,updated_at)
+        VALUES (?,0,?,?,?,?,?,?${hasMode?",?":""},?,?)`).run(id,input.name,Number(input.enabled),input.code_payload,input.environment,input.app_id,providerKey,...(hasMode?[mode]:[]),now,now);
       if(providerKey)this.#appendGeneration(db,id,providerKey,now);
       this.#saveCredentials(db,id,input,null,now);
       this.#snapshot(db,this.#row(db,id));
@@ -157,12 +184,18 @@ export class AlipayAccountStore {
       if(current.provider&&input.private_key&&!identityChanged&&parseProviderApplicationPrivateKey(input.private_key).fingerprint!==current.applicationKey?.fingerprint) {
         throw new SettingsError("provider_application_key_rotation_not_supported","请通过更换应用密钥流程更新正在使用的私钥。");
       }
+      const hasMode=hasConfirmationModeColumn(db);
+      const confirmationMode=hasMode?(input.confirmation_mode??current.confirmationMode):"AUTO";
       const now=Math.max(Date.now(),current.updatedAt);
-      const providerKey=identityChanged?(input.app_id?this.#newBinding(db,input,now):null):current.providerAccountKey;
-      db.prepare("UPDATE alipay_accounts SET revision=revision+1,name=?,enabled=?,code_payload=?,environment=?,app_id=?,provider_account_key=?,updated_at=? WHERE account_id=?").run(
-        input.name,Number(input.enabled),input.code_payload,input.environment,input.app_id,providerKey,now,id,
+      const providerKey=input.app_id
+        ?(identityChanged?this.#newBinding(db,input,now):current.providerAccountKey)
+        :confirmationMode==="MANUAL"
+          ?(current.providerAccountKey?.startsWith(MANUAL_COLLECTION_PROVIDER_KEY_PREFIX)?current.providerAccountKey:this.#newManualBinding(db,id,now))
+          :(identityChanged?null:current.providerAccountKey);
+      db.prepare(`UPDATE alipay_accounts SET revision=revision+1,name=?,enabled=?,code_payload=?,environment=?,app_id=?,provider_account_key=?,${hasMode?"confirmation_mode=?,":""}updated_at=? WHERE account_id=?`).run(
+        input.name,Number(input.enabled),input.code_payload,input.environment,input.app_id,providerKey,...(hasMode?[confirmationMode]:[]),now,id,
       );
-      if(identityChanged&&providerKey)this.#appendGeneration(db,id,providerKey,now);
+      if(providerKey&&providerKey!==current.providerAccountKey)this.#appendGeneration(db,id,providerKey,now);
       this.#saveCredentials(db,id,input,identityChanged?null:current,now);
       if(identityChanged&&input.platform_public_key===undefined) db.prepare("DELETE FROM alipay_account_secrets WHERE account_id=? AND secret_name='public_key'").run(id);
       this.#snapshot(db,this.#row(db,id));
@@ -278,9 +311,14 @@ export class AlipayAccountStore {
     const provider=privatePem&&publicPem&&row.app_id&&row.provider_account_key?parseProviderKeys({
       ...this.#timing(db),environment:row.environment,appId:row.app_id,privateKey:privatePem,publicKey:publicPem,
     }):null;
+    const codeReady=row.code_payload!==null&&collectionCodeError(row.code_payload)===null;
     return {id:row.account_id,revision:Number(row.revision),name:row.name,enabled:Number(row.enabled)===1,codePayload:row.code_payload,
       environment:row.environment,appId:row.app_id,platformPublicKey:publicPem,providerAccountKey:row.provider_account_key,provider,
-      configured:isProductionProvider(provider)&&row.code_payload!==null&&collectionCodeError(row.code_payload)===null,applicationKey,pendingApplicationKey:this.#pending(db,row.account_id),
+      confirmationMode:row.confirmation_mode==="MANUAL"?"MANUAL":"AUTO",
+      configured:row.confirmation_mode==="MANUAL"
+        ?codeReady&&row.provider_account_key!==null
+        :isProductionProvider(provider)&&codeReady,
+      applicationKey,pendingApplicationKey:this.#pending(db,row.account_id),
       createdAt:Number(row.created_at),updatedAt:Number(row.updated_at)};
   }
   #pending(db:DatabaseSync,id:string):ProviderApplicationKeyChange|null {
@@ -337,6 +375,14 @@ export class AlipayAccountStore {
     // Bind identity as soon as an App ID is saved; credentials may still be incomplete.
     const key=ALIPAY_ACCOUNT_GENERATION_PREFIX+randomUUID();
     const identity=normalizeProviderIdentity({providerAccountKey:key,providerKind:"alipay",endpoint:providerEndpoint(input.environment),externalAccountId:input.app_id!});
+    db.prepare("INSERT INTO provider_account_bindings VALUES (?,?,?,?,?,?,?)").run(key,identity.providerKind,identity.endpoint,identity.externalAccountId,identity.identityFingerprintVersion,identity.identityFingerprint,now);
+    return key;
+  }
+  #newManualBinding(db:DatabaseSync,accountId:string,now:number):string {
+    // Manual accounts still own an isolated collection namespace. The reserved
+    // endpoint and account identity keep this binding inert for provider scans.
+    const key=MANUAL_COLLECTION_PROVIDER_KEY_PREFIX+randomUUID();
+    const identity=normalizeProviderIdentity({providerAccountKey:key,providerKind:"alipay",endpoint:MANUAL_COLLECTION_PROVIDER_ENDPOINT,externalAccountId:accountId});
     db.prepare("INSERT INTO provider_account_bindings VALUES (?,?,?,?,?,?,?)").run(key,identity.providerKind,identity.endpoint,identity.externalAccountId,identity.identityFingerprintVersion,identity.identityFingerprint,now);
     return key;
   }

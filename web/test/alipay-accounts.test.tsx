@@ -27,6 +27,7 @@ const first: AlipayAccount = {
   enabled: true,
   code_payload: "https://qr.alipay.com/account-one",
   environment: "PRODUCTION",
+  confirmation_mode: "AUTO",
   app_id: "app-one",
   platform_public_key: "platform-key-one",
   provider_account_key: "provider-one",

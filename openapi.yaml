@@ -1,7 +1,7 @@
 openapi: 3.1.1
 info:
   title: PerPay Native API
-  version: 1.1.1
+  version: 1.2.0
   summary: Self-hosted collection-code payment and reconciliation API
   license:
     name: MIT
@@ -1983,6 +1983,49 @@ paths:
         '403': { $ref: '#/components/responses/FinancialWriteForbidden' }
         '404': { $ref: '#/components/responses/AdminOrderNotFound' }
         '409': { $ref: '#/components/responses/AdminOperationConflict' }
+        '413': { $ref: '#/components/responses/TooLarge' }
+        '415': { $ref: '#/components/responses/UnsupportedMediaType' }
+        '422': { $ref: '#/components/responses/ValidationFailed' }
+  /api/admin/v1/orders/{orderId}/actions/confirm-receipt:
+    post:
+      tags: [Admin Orders]
+      operationId: confirmAdministratorManualReceipt
+      summary: Confirm a manual receipt on an unpaid order
+      description: >-
+        Records an administrator-declared receipt for an order whose Alipay
+        account uses manual confirmation. The order becomes CONFIRMED with the
+        received amount, the merchant notification is enqueued, and the
+        confirmation is stored as immutable evidence. Replaying the same
+        operation_id with identical facts returns the original confirmation.
+      x-perpay-requires-same-origin: true
+      security:
+        - AdminSessionCookie: []
+          AdminCsrfCookie: []
+          AdminCsrfHeader: []
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+        - $ref: '#/components/parameters/AdminOrigin'
+        - $ref: '#/components/parameters/OrderId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/AdminConfirmReceiptRequest' }
+      responses:
+        '200':
+          description: Receipt confirmed or the original confirmation replayed
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AdminConfirmReceiptEnvelope' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/AdminUnauthorized' }
+        '403': { $ref: '#/components/responses/FinancialWriteForbidden' }
+        '404': { $ref: '#/components/responses/AdminOrderNotFound' }
+        '409':
+          description: The order is already confirmed, disputed, or the operation_id belongs to another decision.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorEnvelope' }
         '413': { $ref: '#/components/responses/TooLarge' }
         '415': { $ref: '#/components/responses/UnsupportedMediaType' }
         '422': { $ref: '#/components/responses/ValidationFailed' }
@@ -6724,6 +6767,68 @@ paths:
           $ref: "#/components/responses/UnsupportedMediaType"
         "422":
           $ref: "#/components/responses/ValidationFailed"
+  /api/admin/v1/sites/{clientId}/orders/{orderId}/actions/confirm-receipt:
+    post:
+      tags:
+        - Admin Orders
+      operationId: siteConfirmAdministratorManualReceipt
+      summary: 本站：Confirm a manual receipt on an unpaid order
+      description: >-
+        Records an administrator-declared receipt for an order in this website
+        whose Alipay account uses manual confirmation. The order becomes
+        CONFIRMED with the received amount and the merchant notification is
+        enqueued. Replaying the same operation_id returns the original confirmation.
+      x-perpay-requires-same-origin: true
+      security:
+        - AdminSessionCookie: []
+          AdminCsrfCookie: []
+          AdminCsrfHeader: []
+      parameters:
+        - name: clientId
+          in: path
+          required: true
+          schema:
+            type: string
+        - $ref: "#/components/parameters/RequestId"
+        - $ref: "#/components/parameters/AdminOrigin"
+        - $ref: "#/components/parameters/OrderId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AdminConfirmReceiptRequest"
+      responses:
+        "200":
+          description: Receipt confirmed or the original confirmation replayed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AdminConfirmReceiptEnvelope"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/AdminUnauthorized"
+        "403":
+          $ref: "#/components/responses/FinancialWriteForbidden"
+        "404":
+          description: "订单不存在，或不属于当前业务网站。"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "409":
+          description: The order is already confirmed, disputed, or the operation_id belongs to another decision.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "413":
+          $ref: "#/components/responses/TooLarge"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+        "422":
+          $ref: "#/components/responses/ValidationFailed"
   /api/admin/v1/sites/{clientId}/webhooks/deliveries:
     get:
       tags:
@@ -8679,6 +8784,7 @@ components:
         - app_id
         - platform_public_key
         - provider_account_key
+        - confirmation_mode
         - configured
         - application_public_key
         - application_key_fingerprint
@@ -8722,6 +8828,15 @@ components:
           type:
             - string
             - "null"
+        confirmation_mode:
+          type: string
+          enum:
+            - AUTO
+            - MANUAL
+          description: >-
+            AUTO verifies receipts with the Alipay provider statement. MANUAL
+            displays the saved collection code and lets an administrator
+            confirm the receipt after checking the phone statement.
         configured:
           type: boolean
         application_public_key:
@@ -8831,6 +8946,15 @@ components:
           type:
             - string
             - "null"
+        confirmation_mode:
+          type: string
+          enum:
+            - AUTO
+            - MANUAL
+          default: AUTO
+          description: >-
+            AUTO verifies receipts with the Alipay provider statement. MANUAL
+            only requires a collection code and is confirmed by an administrator.
         environment:
           type: string
           enum:
@@ -8879,6 +9003,12 @@ components:
           type:
             - string
             - "null"
+        confirmation_mode:
+          type: string
+          enum:
+            - AUTO
+            - MANUAL
+          description: Omit to keep the current confirmation mode.
         platform_public_key:
           type:
             - string
@@ -9294,6 +9424,39 @@ components:
           required: [order, replayed]
           properties:
             order: { $ref: '#/components/schemas/AdminOrderDetail' }
+            replayed: { type: boolean }
+    AdminConfirmReceiptRequest:
+      type: object
+      additionalProperties: false
+      required: [operation_id, received_amount_cents]
+      properties:
+        operation_id: { $ref: '#/components/schemas/ResourceId' }
+        received_amount_cents:
+          type: integer
+          minimum: 1
+          maximum: 9999999999
+          description: The amount actually received, which may differ from the payable amount.
+        paid_at:
+          type: string
+          format: date-time
+          description: When the buyer paid, as shown in the phone statement. Defaults to now.
+        note:
+          type:
+            - string
+            - "null"
+          maxLength: 500
+    AdminConfirmReceiptEnvelope:
+      type: object
+      additionalProperties: false
+      required: [data]
+      properties:
+        data:
+          type: object
+          additionalProperties: false
+          required: [order, confirmation, replayed]
+          properties:
+            order: { $ref: '#/components/schemas/AdminOrderDetail' }
+            confirmation: { $ref: '#/components/schemas/AdminManualConfirmation' }
             replayed: { type: boolean }
     AdminWorkItemTypeFilter:
       type: string
@@ -11247,6 +11410,7 @@ components:
         - notification
         - events
         - reconciliation
+        - manual_confirmation
         - created_at
         - updated_at
         - version
@@ -11313,6 +11477,10 @@ components:
             $ref: "#/components/schemas/AdminOrderEvent"
         reconciliation:
           $ref: "#/components/schemas/AdminOrderReconciliation"
+        manual_confirmation:
+          anyOf:
+            - type: "null"
+            - $ref: "#/components/schemas/AdminManualConfirmation"
         created_at:
           type: string
           format: date-time
@@ -11330,10 +11498,44 @@ components:
           type:
             - string
             - "null"
+        alipay_account_confirmation_mode:
+          type:
+            - string
+            - "null"
+          enum:
+            - AUTO
+            - MANUAL
+            - null
         provider_account_key:
           type:
             - string
             - "null"
+    AdminManualConfirmation:
+      type: object
+      additionalProperties: false
+      required:
+        - confirmation_id
+        - received_amount_cents
+        - paid_at
+        - actor_id
+        - created_at
+      properties:
+        confirmation_id: { $ref: '#/components/schemas/ResourceId' }
+        received_amount_cents:
+          type: integer
+          minimum: 1
+          maximum: 9999999999
+        paid_at: { type: string, format: date-time }
+        note:
+          type:
+            - string
+            - "null"
+          maxLength: 500
+        actor_id:
+          type: string
+          minLength: 1
+          maxLength: 128
+        created_at: { type: string, format: date-time }
     AdminOrderEvent:
       type: object
       additionalProperties: false
@@ -13308,6 +13510,12 @@ components:
         - ledger_entry_not_found
         - ledger_unavailable
         - ledger_scan_unavailable
+        - manual_confirmation_amount_invalid
+        - manual_confirmation_conflict
+        - manual_confirmation_not_available
+        - manual_confirmation_not_eligible
+        - manual_confirmation_not_found
+        - manual_confirmation_paid_at_invalid
         - match_not_found
         - match_state_conflict
         - merchant_order_no_conflict

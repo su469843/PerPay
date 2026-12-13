@@ -301,8 +301,8 @@ describe("checkout enhancements HTTP & SSR integration", () => {
     assert.equal(parsed.success, false);
   });
 
-  it("advances schema version to 52 with a pre-migration backup so v1.0.0 cannot blindly open v1.1.0 display JSON", async () => {
-    const directory = mkdtempSync(join(tmpdir(), "perpay-v52-migration-"));
+  it("advances schema version to 53 with a pre-migration backup so older releases cannot blindly open newer display or manual-receipt JSON", async () => {
+    const directory = mkdtempSync(join(tmpdir(), "perpay-v53-migration-"));
     const databasePath = join(directory, "database.sqlite3");
     const now = 2_000_000_000_000;
     try {
@@ -364,7 +364,7 @@ describe("checkout enhancements HTTP & SSR integration", () => {
             connection.prepare("SELECT max(version) AS version FROM schema_migrations").get(),
           ) as { version: bigint }).version,
         );
-        assert.equal(newestVersion, 52);
+        assert.equal(newestVersion, 53);
         assert.equal(newestVersion, DATABASE_COMPATIBILITY.maximum);
         const schemaMarker = upgraded.read((connection) =>
           connection.prepare("SELECT value FROM system_metadata WHERE key = 'site_display_schema_version'").get(),

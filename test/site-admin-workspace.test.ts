@@ -466,6 +466,23 @@ it('covers every registered site route with real foreign resources and scoped po
                 matchId: settled.paymentMatchId, exceptionId: late.exceptionId, deliveryId: claim.delivery.deliveryId };
         };
         const local = seed(a.clientId, 'matrix-a', 10000), foreign = seed(b.clientId, 'matrix-b', 20000);
+        const receiptOrder = f.orders.forSite(b.clientId).create(createOrderRequestSchema.parse({
+            merchant_order_no: 'matrix-b-receipt', idempotency_key: 'matrix-b-receipt',
+            amount_cents: 29000, product_name: 'matrix-b-receipt',
+        })).order;
+        assert.equal(f.database.read(db => db.prepare('SELECT api_client_id FROM payment_orders WHERE order_id = ?').get(receiptOrder.orderId)?.api_client_id), b.clientId);
+        const accounts = f.settingsStore.accountStore();
+        assert.ok(accounts);
+        const defaultAccount = accounts.list()[0];
+        assert.ok(defaultAccount);
+        accounts.update(defaultAccount.id, defaultAccount.revision, {
+            name: defaultAccount.name,
+            enabled: defaultAccount.enabled,
+            code_payload: defaultAccount.code_payload,
+            environment: defaultAccount.environment,
+            app_id: defaultAccount.app_id,
+            confirmation_mode: 'MANUAL',
+        }, { actorId: 'admin', requestId: 'matrix-manual-receipt', remoteAddressHash: '0'.repeat(64) });
         const sharedEntry = credit(59999);
         const timestamp = (value: number) => new Date(value + 8 * 3600000).toISOString().slice(0, 19).replace('T', ' ');
         const conflictDetail = { accountLogId: sharedEntry.externalEventId, occurredAt: timestamp(sharedEntry.occurredAt),
@@ -562,6 +579,11 @@ it('covers every registered site route with real foreign resources and scoped po
                     assert.equal((await replayed.json() as { data: { replayed: boolean } }).data.replayed, true);
                 },
             },
+            'POST /orders/:orderId/actions/confirm-receipt': {
+                path: `/orders/${receiptOrder.orderId}/actions/confirm-receipt`,
+                body: { operation_id: randomUUID(), received_amount_cents: receiptOrder.payableAmountCents,
+                    paid_at: new Date(f.now()).toISOString(), note: 'matrix manual receipt' },
+            },
             'GET /webhooks/deliveries': { path: '/webhooks/deliveries' + foreignOrderQuery, queryBoundaryOnly: true },
             'GET /webhooks/deliveries/:deliveryId': { path: '/webhooks/deliveries/' + foreign.deliveryId },
             'GET /webhooks/deliveries/:deliveryId/attempts': { path: `/webhooks/deliveries/${foreign.deliveryId}/attempts` },
@@ -647,7 +669,8 @@ it('covers every registered site route with real foreign resources and scoped po
             'GET /system/analytics': async () => {
                 const localStats = await data<{ orders: { created: number } }>('/system/analytics');
                 assert.equal(localStats.orders.created, 3);
-                assert.equal((await data<{ orders: { created: number } }>('/system/analytics', b.clientId)).orders.created, 3);
+                // Site B additionally owns the order used by the manual receipt scenario.
+                assert.equal((await data<{ orders: { created: number } }>('/system/analytics', b.clientId)).orders.created, 4);
             },
             'GET /work-items': async () => {
                 const rows = await data<{ resource_id: string; order_id: string }[]>('/work-items');

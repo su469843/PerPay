@@ -42,12 +42,16 @@ const REDELIVERY_BLOCKED_REASON_SQL = `CASE
   WHEN target.target_format != 'NATIVE_JSON_V1'
    AND NOT EXISTS (
      SELECT 1 FROM payment_orders AS confirmed_order
-      JOIN payment_matches AS confirmed_match
-        ON confirmed_match.created_by_operation_id = outbox.financial_operation_id
      WHERE confirmed_order.order_id = outbox.aggregate_id
        AND outbox.event_type = 'PAYMENT_CONFIRMED'
        AND confirmed_order.payment_status = 'CONFIRMED'
-       AND confirmed_match.status = 'SETTLED'
+       AND (
+         EXISTS (SELECT 1 FROM payment_matches AS confirmed_match
+                  WHERE confirmed_match.created_by_operation_id = outbox.financial_operation_id
+                    AND confirmed_match.status = 'SETTLED')
+         OR EXISTS (SELECT 1 FROM manual_payment_confirmations AS manual_confirmation
+                     WHERE manual_confirmation.financial_operation_id = outbox.financial_operation_id)
+       )
    )
   THEN 'payment_confirmation_revoked'
   ELSE NULL

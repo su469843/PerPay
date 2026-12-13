@@ -29,6 +29,8 @@ export class AlipayAccountService {
   store(){return this.#store;}
   list(){return this.#store.list();}
   get(id:string){return this.#store.view(id);}
+  confirmationMode(id:string){return this.#store.confirmationMode(id);}
+  hasManualCollection(){return this.#store.hasManualCollection();}
   async create(input:CreateAlipayAccountInput,audit:SettingsAuditContext):Promise<AlipayAccountView>{
     const account=this.#store.create(createAlipayAccountInputSchema.parse(input),audit);
     await this.#options.onApplied?.(account.id);
@@ -109,6 +111,12 @@ export class AlipayAccountService {
   }
   async check(id:string,options:ProviderKeyVerificationOptions={}):Promise<{ok:boolean;checked_at:string;message:string}>{
     const current=this.#store.snapshot(id);
+    if(current.confirmationMode==="MANUAL"&&!current.provider){
+      const now=Date.now();
+      const message="手动确认模式不需要连接支付宝查账；请在手机上核对到账后于订单详情确认收款。";
+      this.#store.recordCheck(id,current.revision,true,message,now);
+      return {ok:true,checked_at:new Date(now).toISOString(),message};
+    }
     let ok=false,message="请先填写 App ID、支付宝公钥，并生成或导入应用私钥。";
     if(current.environment!=="PRODUCTION") message=PRODUCTION_PROVIDER_REQUIRED_MESSAGE;
     else if(current.provider){

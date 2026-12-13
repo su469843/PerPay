@@ -18,7 +18,7 @@ function sampleSite(): Site {
 }
 
 function sampleAccount(): AlipayAccount {
-  return { id: "11111111-1111-4111-8111-111111111111", revision: 1, name: "弹窗账号", enabled: true, configured: true, environment: "PRODUCTION", app_id: "app-original", code_payload: "https://qr.alipay.com/overlay", platform_public_key: "public-key", provider_account_key: "provider", application_public_key: "application-public-key", application_key_fingerprint: "a".repeat(64), pending_application_key: null, sites: [], deletable: true, last_check: null, created_at: "2026-10-29T00:00:00Z", updated_at: "2026-10-29T00:00:00Z" };
+  return { id: "11111111-1111-4111-8111-111111111111", revision: 1, name: "弹窗账号", enabled: true, configured: true, environment: "PRODUCTION", app_id: "app-original", confirmation_mode: "AUTO", code_payload: "https://qr.alipay.com/overlay", platform_public_key: "public-key", provider_account_key: "provider", application_public_key: "application-public-key", application_key_fingerprint: "a".repeat(64), pending_application_key: null, sites: [], deletable: true, last_check: null, created_at: "2026-10-29T00:00:00Z", updated_at: "2026-10-29T00:00:00Z" };
 }
 
 function footer(dialog: HTMLElement) {

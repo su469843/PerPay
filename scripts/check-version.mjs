@@ -26,6 +26,7 @@ const versionSchemaMaximum = Object.freeze({
   "1.0.0": 51,
   "1.1.0": 52,
   "1.1.1": 52,
+  "1.2.0": 53,
 });
 
 export function inspectVersionFiles(root, requestedTag) {

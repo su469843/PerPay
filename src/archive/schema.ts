@@ -4,6 +4,7 @@ export const ARCHIVE_BUSINESS_TABLES = [
   "payment_orders", "checkout_sessions", "amount_slots", "order_events",
   "financial_operations", "match_candidates", "payment_matches", "payment_match_events",
   "ledger_transactions", "ledger_postings", "refund_records", "financial_exceptions",
+  "manual_payment_confirmations",
   "outbox_events", "webhook_targets", "webhook_deliveries", "webhook_attempts", "epay_orders",
   "admin_refund_mark_events", "admin_refund_marks", "admin_operation_log", "admin_work_item_operations", "admin_work_item_states",
   "ledger_entries", "provider_raw_events",

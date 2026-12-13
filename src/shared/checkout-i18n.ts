@@ -249,6 +249,7 @@ export interface CheckoutMessages {
     readonly rateLimited: string;
     readonly refreshUnavailable: string;
     readonly queueWaiting: (seconds: number) => string;
+    readonly manualConfirming: string;
     readonly scanning: string;
     readonly reconciling: string;
     readonly notFoundCompleted: string;
@@ -416,6 +417,8 @@ const MESSAGES: Readonly<Record<ResolvedCheckoutLocale, CheckoutMessages>> = {
       refreshUnavailable: "订单状态暂时无法刷新，当前显示的是上次获取的结果。",
       queueWaiting: (seconds) =>
         `正在排队查询，约 ${seconds} 秒后自动刷新，请稍候。`,
+      manualConfirming:
+        "已通知商家核对到账，确认后页面会自动更新，请勿重复付款。",
       scanning: "正在查询付款记录，请稍候…",
       reconciling: "正在确认付款结果，请稍候…",
       notFoundCompleted:
@@ -583,6 +586,8 @@ const MESSAGES: Readonly<Record<ResolvedCheckoutLocale, CheckoutMessages>> = {
       refreshUnavailable: "訂單狀態暫時無法重新整理，目前顯示的是上次取得的結果。",
       queueWaiting: (seconds) =>
         `正在排隊查詢，約 ${seconds} 秒後自動重新整理，請稍候。`,
+      manualConfirming:
+        "已通知商家核對入帳，確認後頁面會自動更新，請勿重複付款。",
       scanning: "正在查詢付款紀錄，請稍候…",
       reconciling: "正在確認付款結果，請稍候…",
       notFoundCompleted:
@@ -750,6 +755,8 @@ const MESSAGES: Readonly<Record<ResolvedCheckoutLocale, CheckoutMessages>> = {
       refreshUnavailable: "Unable to refresh order status. Showing the last known result.",
       queueWaiting: (seconds) =>
         `Queued for verification. Refreshing in about ${seconds}s…`,
+      manualConfirming:
+        "The merchant has been notified to confirm your payment. This page updates automatically after confirmation; do not pay again.",
       scanning: "Checking payment records…",
       reconciling: "Confirming payment result…",
       notFoundCompleted:

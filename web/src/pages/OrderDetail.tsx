@@ -31,6 +31,7 @@ import { RecordNotice, RecordSummary } from "@/components/record/RecordSummary";
 import { Section, Sections } from "@/components/record/Sections";
 import { RecordTime, Timeline, type TimelineEntry } from "@/components/record/Timeline";
 import { RefundMarkStatus, useRefundMark } from "./RefundMark";
+import { ManualReceiptDialog } from "@/components/ManualReceiptDialog";
 
 export function OrderDetail() {
   const api = useWorkspaceApi();
@@ -80,13 +81,26 @@ function orderTimeline(events: readonly AdminOrderEvent[], matches: readonly Pay
     const actorReason = operation?.reason
       ? { actorId: operation.actor_id ?? null, reason: operation.reason }
       : adminCloseReason;
+    const manualDetails = event.event_type === "PAYMENT_CONFIRMED" &&
+      typeof event.details.manual_confirmation_id === "string"
+      ? {
+          amount: typeof event.details.received_amount_cents === "number" ? event.details.received_amount_cents : null,
+          paidAt: typeof event.details.paid_at === "number" ? new Date(event.details.paid_at).toISOString() : null,
+          note: typeof event.details.note === "string" ? event.details.note : null,
+        }
+      : null;
     return {
       id: event.event_id,
       title: label(event.event_type),
       time: event.occurred_at,
       tone: eventTones[event.event_type] ?? "default",
-      ...(explanation || actorReason ? { body: <>
+      ...(explanation || actorReason || manualDetails ? { body: <>
         {explanation && <p>{explanation}</p>}
+        {manualDetails && <p>
+          管理员手动确认收款{manualDetails.amount === null ? "" : ` ${money(manualDetails.amount)}`}
+          {manualDetails.paidAt ? <> · 付款时间 <RecordTime value={manualDetails.paidAt} /></> : null}
+        </p>}
+        {manualDetails?.note && <p className="text-foreground">{manualDetails.note}</p>}
         {actorReason && <p className="text-foreground">{actorReason.actorId ? actorReason.actorId + "：" : ""}{actorReason.reason}</p>}
       </> } : {}),
     };
@@ -155,6 +169,57 @@ function useCloseOrder(order: AdminOrderDetail) {
   return { action, dialog };
 }
 
+/** Manual collection accounts confirm the receipt from the phone statement. */
+function useConfirmReceipt(order: AdminOrderDetail) {
+  const setMessage = useSuccessToast();
+  const [open, setOpen] = useState(false);
+  const finalFocus = useRef<HTMLElement | null>(null);
+  const canConfirm = order.alipay_account_confirmation_mode === "MANUAL" &&
+    order.payment.status === "UNPAID" && !order.manual_confirmation;
+  const action: RecordAction | false = canConfirm
+    ? {
+        label: "确认已收款",
+        onSelect: (trigger) => {
+          finalFocus.current = trigger;
+          setOpen(true);
+        },
+      }
+    : false;
+  const dialog = open && (
+    <ManualReceiptDialog
+      key={order.order_id}
+      order={order}
+      finalFocus={() => finalFocus.current}
+      onClose={() => setOpen(false)}
+      onSuccess={() => {
+        finalFocus.current = document.getElementById("main-content");
+        setOpen(false);
+        setMessage("已确认收款，正在通知网站");
+        void refreshOperationalData();
+        void queryClient.invalidateQueries({ queryKey: ["order", order.order_id] });
+      }}
+    />
+  );
+  return { action, dialog };
+}
+
+function ManualConfirmationRecord({ order }: { order: AdminOrderDetail }) {
+  const confirmation = order.manual_confirmation;
+  if (!confirmation) return null;
+  return (
+    <div data-manual-confirmation className="flex flex-col gap-2 rounded-lg border border-border p-4">
+      <p className="text-sm font-medium">手动确认收款</p>
+      <FieldList items={[
+        { label: "实收金额", kind: "money", value: money(confirmation.received_amount_cents) },
+        { label: "付款时间", kind: "time", value: <RecordTime value={confirmation.paid_at} /> },
+        { label: "确认时间", kind: "time", value: <RecordTime value={confirmation.created_at} /> },
+        { label: "操作人", value: confirmation.actor_id },
+        !!confirmation.note && { label: "备注", value: confirmation.note },
+      ]} />
+    </div>
+  );
+}
+
 function OrderDesk({ order }: { order: AdminOrderDetail }) {
   const { clientId } = useWorkspace();
   const basis = paymentBasisDescription(order.payment.basis);
@@ -174,7 +239,7 @@ function OrderDesk({ order }: { order: AdminOrderDetail }) {
   const received = order.received_amount_cents;
   const paid = received !== null && received !== undefined && received > 0;
   const difference = paid ? received - order.payable_amount_cents : 0;
-  const unassociated = !active.length && !exceptions.length && !reversed.length;
+  const unassociated = !active.length && !exceptions.length && !reversed.length && !order.manual_confirmation;
   const pending = `${exceptions.length} 项待核对`;
 
   const notifications = useOrderNotifications(order.order_id);
@@ -185,6 +250,7 @@ function OrderDesk({ order }: { order: AdminOrderDetail }) {
     : false;
   const refund = useRefundMark(order);
   const closeOrder = useCloseOrder(order);
+  const confirmReceipt = useConfirmReceipt(order);
   const associate = useAssociateIncome({ orderId: order.order_id, orderLabel: order.product_name, ...(dispute ? { actionLabel: "重新核对并确认收款" } : {}) });
 
   // A candidate anchored by an association is not anchored again by an exception.
@@ -279,9 +345,11 @@ function OrderDesk({ order }: { order: AdminOrderDetail }) {
           Array.from(order.product_name).length > 24 && { label: "商品名称", value: order.product_name },
           !clientId && { label: "业务网站", value: <Link global className="underline underline-offset-4" to={"/sites/" + encodeURIComponent(order.api_client_id) + "/summary"}>{order.site_name ?? "业务网站名称暂不可用"}</Link> },
           { label: "收款账号", value: <AlipayAccountIdentity id={order.alipay_account_id} name={order.alipay_account_name} /> },
+          { label: "确认方式", value: order.alipay_account_confirmation_mode === "MANUAL" ? "手动确认（手机核对账单）" : order.alipay_account_confirmation_mode === "AUTO" ? "自动查账" : "—" },
           { label: "下单金额", kind: "money", value: money(order.requested_amount_cents) },
           order.payable_amount_cents !== order.requested_amount_cents && { label: "加价金额", kind: "money", value: money(order.payable_amount_cents - order.requested_amount_cents) },
           !!confirmed && { label: "确认收款时间", kind: "time", value: <RecordTime value={confirmed.occurred_at} /> },
+          !!order.manual_confirmation && { label: "手机账单付款时间", kind: "time", value: <RecordTime value={order.manual_confirmation.paid_at} /> },
           !ended && { label: "收银台状态", value: <StatusBadge value={order.checkout.status} label={order.checkout.status === "OPEN" && !unpaid ? "有效期内" : undefined} /> },
           { label: "收银台有效期至", kind: "time", value: <RecordTime value={order.checkout.expires_at} /> },
           !!order.note && { label: "订单备注", value: order.note },
@@ -289,8 +357,9 @@ function OrderDesk({ order }: { order: AdminOrderDetail }) {
         ]} />
         <RefundMarkStatus order={order} />
       </Section>
-      <Section id="payments" title="收款关联" anchorPrefixes={["match-", "candidate-", "exception-"]} {...(paymentCount ? { count: paymentCount } : {})}
+      <Section id="payments" title="收款关联" anchorPrefixes={["match-", "candidate-", "exception-", "manual-"]} {...(paymentCount || order.manual_confirmation ? { count: paymentCount + (order.manual_confirmation ? 1 : 0) } : {})}
         empty={unassociated ? dispute ? "原收款关联已撤销，请继续核对付款凭证。" : "尚未关联收款。" : undefined}>
+        <ManualConfirmationRecord order={order} />
         {exceptions.map(exceptionRecord)}
         {active.map(match => <OrderMatchRecord key={match.payment_match_id} match={match} />)}
         {reversed.length > 0 && <Disclosure label="已撤销的收款关联" count={reversed.length} defaultOpen={!!dispute && dispute.released.size > 0}>
@@ -305,7 +374,7 @@ function OrderDesk({ order }: { order: AdminOrderDetail }) {
       </Section>
     </Sections>
     <ActionBar menuLabel="更多操作，订单操作"
-      primary={(unpaid || unresolved) ? associate.action : notificationPrimary}
+      primary={confirmReceipt.action || ((unpaid || unresolved) ? associate.action : notificationPrimary)}
       secondary={unresolved
         ? { label: "标记已退款", onSelect: trigger => refund.open(true, trigger, true) }
         : checkout}
@@ -318,6 +387,7 @@ function OrderDesk({ order }: { order: AdminOrderDetail }) {
       ])} />
     {refund.dialog}
     {closeOrder.dialog}
+    {confirmReceipt.dialog}
     {associate.dialog}
     {notificationRedelivery.dialog}
   </>;

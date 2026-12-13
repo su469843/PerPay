@@ -16,9 +16,15 @@ export function epayRequestFingerprint(url: string, keyId: string): string {
 export function epayConfirmationActive(connection: DatabaseSync, eventId: string): boolean {
   return !!connection.prepare(`SELECT 1 FROM outbox_events AS event
     JOIN payment_orders AS orders ON orders.order_id = event.aggregate_id
-    JOIN payment_matches AS match ON match.created_by_operation_id = event.financial_operation_id
     WHERE event.outbox_event_id = ? AND event.event_type = 'PAYMENT_CONFIRMED'
-      AND orders.payment_status = 'CONFIRMED' AND match.status = 'SETTLED'`).get(eventId);
+      AND orders.payment_status = 'CONFIRMED'
+      AND (
+        EXISTS (SELECT 1 FROM payment_matches AS match
+                 WHERE match.created_by_operation_id = event.financial_operation_id
+                   AND match.status = 'SETTLED')
+        OR EXISTS (SELECT 1 FROM manual_payment_confirmations AS manual_confirmation
+                    WHERE manual_confirmation.financial_operation_id = event.financial_operation_id)
+      )`).get(eventId);
 }
 
 export function prepareEpayAttempt(connection: DatabaseSync, input: {

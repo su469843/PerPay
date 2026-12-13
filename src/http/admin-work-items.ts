@@ -12,7 +12,7 @@ import {
 } from "../shared/list-query.ts";
 import { listKeyset, listSearch } from "../database/list-query.ts";
 import type { AppDatabase } from "../database/database.ts";
-import { ACTIONABLE_NOTIFICATION_FAILURE, ENDED_NOTIFICATION_FAILURE } from "../notifications/failure-state.ts";
+import { actionableNotificationFailureSql, endedNotificationFailureSql } from "../notifications/failure-state.ts";
 import { z } from "zod";
 import {
   AdminOperationError,
@@ -155,9 +155,19 @@ interface WorkItemRow {
   readonly sort_at: number | bigint;
 }
 
+export function hasManualConfirmationTable(connection: DatabaseSync): boolean {
+  return Boolean(connection.prepare(
+    "SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'manual_payment_confirmations'",
+  ).get());
+}
+
 // One projection drives tabs, home-page reminders, status counts, bulk selection and restore checks.
 // It includes ended records so ignored history survives the underlying resolution.
-export const WORK_ITEMS_CTE = `
+export function workItemsCte(
+  connection: DatabaseSync,
+  hasManualConfirmations = hasManualConfirmationTable(connection),
+): string {
+  return `
   WITH resources AS (
     SELECT 'FINANCIAL_EXCEPTION' AS kind, exception.exception_id AS item_id,
       exception.provider_account_key, exception.status, exception.exception_type AS category,
@@ -184,8 +194,8 @@ export const WORK_ITEMS_CTE = `
       delivery.created_at,
       CASE WHEN delivery.status = 'DEAD_LETTER' THEN COALESCE(delivery.dead_lettered_at, delivery.updated_at) ELSE delivery.updated_at END,
       delivery.updated_at,
-      CASE WHEN ${ACTIONABLE_NOTIFICATION_FAILURE} THEN 1 ELSE 0 END,
-      CASE WHEN ${ENDED_NOTIFICATION_FAILURE} THEN 1 ELSE 0 END
+      CASE WHEN ${actionableNotificationFailureSql(hasManualConfirmations)} THEN 1 ELSE 0 END,
+      CASE WHEN ${endedNotificationFailureSql(hasManualConfirmations)} THEN 1 ELSE 0 END
     FROM webhook_deliveries AS delivery
     JOIN webhook_targets AS target ON target.target_id = delivery.target_id
     JOIN outbox_events AS outbox ON outbox.outbox_event_id = delivery.outbox_event_id
@@ -201,6 +211,7 @@ export const WORK_ITEMS_CTE = `
     LEFT JOIN admin_work_item_states AS state ON state.kind = resources.kind AND state.item_id = resources.item_id
     LEFT JOIN admin_operation_log AS operation ON operation.operation_id = state.operation_id
   )`;
+}
 
 const ACTIVE_WORK_ITEMS = "ignored = 0 AND actionable = 1";
 
@@ -215,7 +226,7 @@ export interface AdminWorkItemSummary {
 export function adminWorkItemSummary(database: AppDatabase, clientId: string | null = null): AdminWorkItemSummary {
   if (clientId !== null) siteClientIdSchema.parse(clientId);
   return database.read((connection) => {
-    const row = connection.prepare(WORK_ITEMS_CTE + `
+    const row = connection.prepare(workItemsCte(connection) + `
       SELECT COUNT(*) AS total,
         COALESCE(SUM(kind = 'FINANCIAL_EXCEPTION'), 0) AS financial_exceptions,
         COALESCE(SUM(kind = 'LEDGER_CONFLICT'), 0) AS ledger_conflicts,
@@ -317,7 +328,7 @@ export function adminWorkItemPage(
         : ACTIVE_WORK_ITEMS;
     const rows = connection
       .prepare(
-        WORK_ITEMS_CTE +
+        workItemsCte(connection) +
           `
       SELECT *, ${sort} AS sort_at FROM work_items
       WHERE (? = 'ALL' OR kind = ?) AND ${condition}
@@ -412,7 +423,7 @@ export function adminActiveIgnoredWorkItemIds(
         (
           connection
             .prepare(
-              WORK_ITEMS_CTE +
+              workItemsCte(connection) +
                 "SELECT item_id FROM work_items WHERE kind = ? AND ignored = 1 AND ended = 0 AND item_id IN (SELECT value FROM json_each(?))",
             )
             .all(kind, JSON.stringify(ids)) as Array<{ item_id: string }>
@@ -459,7 +470,7 @@ function assertWorkItemInSiteScope(
   }
   const row = connection
     .prepare(
-      WORK_ITEMS_CTE +
+      workItemsCte(connection) +
         "SELECT order_id FROM work_items WHERE kind = ? AND item_id = ?",
     )
     .get(kind, resourceId) as { order_id: string | null } | undefined;
@@ -484,7 +495,7 @@ function validateTargetWorkItem(
   }
   const item = connection
     .prepare(
-      WORK_ITEMS_CTE +
+      workItemsCte(connection) +
         "SELECT * FROM work_items WHERE kind = ? AND item_id = ?",
     )
     .get(kind, resourceId) as WorkItemRow | undefined;
@@ -569,7 +580,7 @@ export function ignoreAllAdminWorkItems(
           : [])
       : (connection
           .prepare(
-            WORK_ITEMS_CTE +
+            workItemsCte(connection) +
               "SELECT kind, item_id FROM work_items WHERE ignored = 0 AND actionable = 1 AND (? = 'ALL' OR kind = ?) " +
               (search.where ? "AND " + search.where : "") +
               (parsed.api_client_id ? " AND order_id IN (SELECT order_id FROM payment_orders WHERE api_client_id = ?)" : "") +
@@ -748,7 +759,7 @@ export function restoreAdminWorkItem(
     if (replay) return replay;
     const item = connection
       .prepare(
-        WORK_ITEMS_CTE +
+        workItemsCte(connection) +
           "SELECT * FROM work_items WHERE kind = ? AND item_id = ?",
       )
       .get(input.type, input.resource_id) as WorkItemRow | undefined;

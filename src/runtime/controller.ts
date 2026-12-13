@@ -237,6 +237,15 @@ export class RuntimeController {
     if (account && account.environment !== "PRODUCTION") {
       return { state: "unsupported", lastSuccessAt: null, lastErrorCode: "provider_environment_unsupported", collectionReady: false };
     }
+    if (account?.confirmationMode === "MANUAL") {
+      // Manual receipts depend on an administrator, not on a provider scan.
+      const ready = Boolean(account.enabled && account.configured &&
+        !this.#accountTransitions.has(accountId) && !this.#transitioning && !this.#stopped);
+      return {
+        state: this.#accountTransitions.has(accountId) ? "transitioning" : ready ? "manual" : "unconfigured",
+        lastSuccessAt: null, lastErrorCode: null, collectionReady: ready,
+      };
+    }
     const worker = this.#accountWorkers.get(accountId);
     const health = worker?.scheduler.health();
     const lastSuccessAt = health?.lastSuccessAt ?? null;
@@ -270,7 +279,10 @@ export class RuntimeController {
     const provider = this.#accounts ? this.#accounts().find(account => isProductionProvider(account.provider))?.provider
       : isProductionProvider(snapshot?.provider) ? snapshot.provider : null;
     return Object.freeze({
-      configured: this.#accounts ? this.#accounts().some(account => account.environment === "PRODUCTION" && account.configured && account.enabled && isProductionProvider(account.provider)) : snapshot !== null && isPaymentConfigured(snapshot),
+      configured: this.#accounts
+        ? this.#accounts().some(account => account.environment === "PRODUCTION" && account.configured && account.enabled &&
+            (account.confirmationMode === "MANUAL" || isProductionProvider(account.provider)))
+        : snapshot !== null && isPaymentConfigured(snapshot),
       transitioning: this.#transitioning,
       paymentRevision: snapshot?.paymentRevision ?? 0,
       activeProviderAccountKey: isProductionProvider(snapshot?.provider) ? snapshot.activeProviderAccountKey : null,
@@ -368,6 +380,7 @@ export class RuntimeController {
 
   requestCheckoutVerification(orderId: string) {
     const order = this.#orders.adminGet(orderId);
+    if (this.#accounts?.()?.find(account => account.id === order.alipayAccountId)?.confirmationMode === "MANUAL") return undefined;
     const worker = this.#accounts ? this.#accountWorkers.get(order.alipayAccountId) : null;
     const scheduler = this.#accounts ? worker?.scheduler : this.#ledgerScheduler, reconciliation = this.#reconciliationScheduler;
     if (!scheduler || !reconciliation || this.#stopped || this.#transitioning) throw new Error("payment runtime unavailable");
@@ -738,7 +751,7 @@ export class RuntimeController {
     this.#orders.initialize();
     for (const [id, worker] of this.#accountWorkers) {
       const account = accounts.find(account => account.id === id);
-      if (account?.environment === "PRODUCTION" && isProductionProvider(account.provider) && account.providerAccountKey && account.revision === worker.account.revision &&
+      if (account?.environment === "PRODUCTION" && account.confirmationMode !== "MANUAL" && isProductionProvider(account.provider) && account.providerAccountKey && account.revision === worker.account.revision &&
         previous?.paymentRevision === snapshot.paymentRevision) continue;
       worker.manualScanner.invalidate();
       await worker.scheduler.stop();
@@ -752,7 +765,7 @@ export class RuntimeController {
     }
     this.#snapshot = snapshot;
     for (const account of accounts) {
-      if (account.environment !== "PRODUCTION" || !isProductionProvider(account.provider) || !account.providerAccountKey || this.#accountWorkers.has(account.id) ||
+      if (account.environment !== "PRODUCTION" || account.confirmationMode === "MANUAL" || !isProductionProvider(account.provider) || !account.providerAccountKey || this.#accountWorkers.has(account.id) ||
         this.#accountTransitions.has(account.id) || this.#stopped) continue;
       const accountSnapshot: PaymentRuntimeSnapshot = { ...snapshot,
         provider: account.provider, activeProviderAccountKey: account.providerAccountKey,

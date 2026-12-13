@@ -1,7 +1,7 @@
 import type { AppDatabase } from "../database/database.ts";
 import { siteConfigurationSchema } from "../sites/model.ts";
 import { ListQueryError } from "../shared/list-query.ts";
-import { WORK_ITEMS_CTE } from "./admin-work-items.ts";
+import { workItemsCte } from "./admin-work-items.ts";
 import { decodeListCursor, encodeListCursor } from "./list-cursor.ts";
 
 const CONFIRMATION_TOTALS_SQL = `
@@ -41,7 +41,13 @@ export function siteOverview(database: AppDatabase, values: URLSearchParams, now
         to: new Date(end - day + 8 * 3600000).toISOString().slice(0, 10),
     };
     return database.read(db => {
-        const hasPublicIds = db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='site_api_client_ids'").get() !== undefined;
+        const capabilities = db.prepare(`SELECT
+            EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='site_api_client_ids') AS has_public_ids,
+            EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='manual_payment_confirmations') AS has_manual_confirmations
+          `).get() as { has_public_ids: number; has_manual_confirmations: number };
+        const hasPublicIds = Number(capabilities.has_public_ids) === 1;
+        const hasManualConfirmations = Number(capabilities.has_manual_confirmations) === 1;
+        const workCte = workItemsCte(db, hasManualConfirmations);
         const publicId = hasPublicIds ? "identity.api_client_id" : "site.client_id";
         const publicJoin = hasPublicIds ? "JOIN site_api_client_ids AS identity ON identity.client_id=site.client_id AND identity.is_current=1" : "";
         const searchPredicate = `(? = '' OR instr(lower(${publicId}),lower(?)) > 0 OR instr(lower(json_extract(site.configuration,'$.name')),lower(?)) > 0)`;
@@ -82,7 +88,7 @@ export function siteOverview(database: AppDatabase, values: URLSearchParams, now
             const cursorAmount = position ? Number(position.keys[0]) : null;
             const cursorClientId = position ? position.keys[1]! : null;
             rows = db.prepare(`
-                ${WORK_ITEMS_CTE},
+                ${workCte},
                 work_totals AS (
                     SELECT o.api_client_id, count(*) AS n
                       FROM work_items w JOIN payment_orders o ON o.order_id = w.order_id
@@ -124,7 +130,7 @@ export function siteOverview(database: AppDatabase, values: URLSearchParams, now
         const selected = rows.slice(0, limit), ids = JSON.stringify(selected.map(row => row.client_id));
         const pending = db.prepare("SELECT api_client_id, count(*) AS n FROM payment_orders WHERE checkout_status = 'OPEN' AND payment_status = 'UNPAID' AND expires_at > ? AND api_client_id IN (SELECT value FROM json_each(?)) GROUP BY api_client_id").all(now, ids);
         const confirmed = db.prepare(CONFIRMATION_TOTALS_SQL + " AND o.api_client_id IN (SELECT value FROM json_each(?)) GROUP BY o.api_client_id").all(start, end, ids);
-        const work = db.prepare(WORK_ITEMS_CTE + " SELECT o.api_client_id, count(*) AS n FROM work_items w JOIN payment_orders o ON o.order_id = w.order_id WHERE w.ignored = 0 AND w.actionable = 1 AND o.api_client_id IN (SELECT value FROM json_each(?)) GROUP BY o.api_client_id").all(ids);
+        const work = db.prepare(workCte + " SELECT o.api_client_id, count(*) AS n FROM work_items w JOIN payment_orders o ON o.order_id = w.order_id WHERE w.ignored = 0 AND w.actionable = 1 AND o.api_client_id IN (SELECT value FROM json_each(?)) GROUP BY o.api_client_id").all(ids);
         const totals = db.prepare(`
             SELECT
                 (SELECT count(*) FROM sites WHERE deleted_at IS NULL) AS total_sites,

@@ -76,13 +76,15 @@ export function AlipayAccountStatus({
                         </div>
                       </div>
                       <p className="text-xs text-muted-foreground tabular-nums" data-account-runtime-time>
-                        {account.health?.last_success_at
-                          ? <>最近成功查账：<ListDateTime value={account.health.last_success_at} inline /></>
-                          : "尚无成功查账记录"}
+                        {account.confirmation_mode === "MANUAL"
+                          ? "手动确认模式，无需自动查账"
+                          : account.health?.last_success_at
+                            ? <>最近成功查账：<ListDateTime value={account.health.last_success_at} inline /></>
+                            : "尚无成功查账记录"}
                       </p>
                     </ItemContent>
                     <ItemActions>
-                      <AccountScan key={source + ":" + account.revision} account={account} snapshotUpdatedAt={snapshotUpdatedAt} />
+                      {account.confirmation_mode !== "MANUAL" && <AccountScan key={source + ":" + account.revision} account={account} snapshotUpdatedAt={snapshotUpdatedAt} />}
                     </ItemActions>
                   </Item>
                 </Fragment>
