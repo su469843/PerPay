@@ -152,7 +152,7 @@ describe("order detail work surface", () => {
     expect(Array.from(content.children).map(child => child.getAttribute("data-detail-section"))).toEqual(["overview", "payments", "notifications", "history"]);
     expect(within(content).getAllByRole("heading", { level: 2 }).map(heading => heading.textContent)).toEqual(["订单信息", "收款关联，共 1 项", "通知，共 1 项", "动态"]);
     expect(within(screen.getByRole("navigation", { name: "分区导航" })).getAllByRole("button").map(link => link.textContent)).toEqual(["订单信息", "收款关联，共 1 项", "通知，共 1 项", "动态"]);
-    expect(section("payments")).toHaveAttribute("data-anchor-prefixes", "match- candidate- exception-");
+    expect(section("payments")).toHaveAttribute("data-anchor-prefixes", "match- candidate- exception- manual-");
     expect(screen.getAllByRole("heading", { name: "收款关联记录" })).toHaveLength(1);
     expect(document.getElementById("match-" + matchId)).toBe(screen.getByRole("heading", { name: "收款关联记录" }).closest("article"));
     expect(screen.queryByRole("tablist")).not.toBeInTheDocument();
