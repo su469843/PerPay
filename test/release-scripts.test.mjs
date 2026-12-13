@@ -344,13 +344,17 @@ test("release builds, scans, verifies, and publishes fixed and latest images", (
 
 test("daily CI keeps bounded Linux checks and complete independent Chromium shards", () => {
   const workflow = parse(ciWorkflowText);
-  assert.deepEqual(Object.keys(workflow.jobs), ["check", "ui"]);
+  assert.deepEqual(Object.keys(workflow.jobs), ["check", "ui", "container"]);
   assert.equal(workflow.jobs.check["runs-on"], "ubuntu-24.04");
-  assert.equal(workflow.jobs.check["timeout-minutes"], 20);
+  assert.equal(workflow.jobs.check["timeout-minutes"], 40);
   const commands = workflow.jobs.check.steps.map((step) => step.run).filter(Boolean);
   assert.deepEqual(commands, [
     "npm ci --ignore-scripts",
-    "npm run check",
+    "npm run check:version\nnpm run api:check\n",
+    "npm run typecheck",
+    "npm run build",
+    "npm run test:node",
+    "npm run test:admin",
     "npm audit --audit-level=high",
   ]);
   assert.doesNotMatch(ciWorkflowText, /windows|docker build|trivy|compose up/iu);
@@ -369,6 +373,22 @@ test("daily CI keeps bounded Linux checks and complete independent Chromium shar
   assert.equal(artifact.with.name, "ui-evidence-${{ matrix.shard }}-${{ github.run_attempt }}");
   assert.equal(artifact.with.path, ".ui-audit/runs/");
   assert.equal(artifact.with["include-hidden-files"], true);
+
+  // The repository image is published only after both the bounded checks and
+  // every Chromium shard succeed on main.
+  const container = workflow.jobs.container;
+  assert.deepEqual(container.needs, ["check", "ui"]);
+  assert.equal(container.if, "${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}");
+  assert.equal(container["runs-on"], "ubuntu-24.04");
+  assert.equal(container["timeout-minutes"], 45);
+  assert.equal(container.permissions["packages"], "write");
+  const publish = container.steps.find(step => step.uses?.startsWith("docker/build-push-action@"));
+  assert.ok(publish);
+  assert.equal(publish.with.push, true);
+  assert.equal(publish.with.platforms, "linux/amd64");
+  assert.match(publish.with.tags, /ghcr\.io\/\$\{\{ github\.repository_owner \}\}\/perpay:main/u);
+  assert.match(publish.with.tags, /ghcr\.io\/\$\{\{ github\.repository_owner \}\}\/perpay:sha-\$\{\{ github\.sha \}\}/u);
+  assert.equal(publish.with["build-args"], "APP_VERSION=${{ steps.app.outputs.version }}");
 });
 
 test("container smoke reads the initialization-token setting before requiring a startup token", () => {
