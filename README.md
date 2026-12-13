@@ -8,9 +8,9 @@
 <p align="center">静态收款码收银台 · 自动查账对账 · 多网站与多账号 · 原生 API 与易支付 V1/V2</p>
 
 <p align="center">
-  <a href="https://github.com/Mashiro0619/PerPay/releases"><img src="https://img.shields.io/github/v/release/Mashiro0619/PerPay?include_prereleases&label=Release" alt="最新发布"></a>
-  <a href="https://github.com/Mashiro0619/PerPay/pkgs/container/perpay"><img src="https://img.shields.io/badge/GHCR-amd64%20%7C%20arm64-2496ED?logo=docker&logoColor=white" alt="Docker：amd64 和 arm64"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/github/license/Mashiro0619/PerPay" alt="MIT License"></a>
+  <a href="https://github.com/su469843/PerPay/releases"><img src="https://img.shields.io/github/v/release/Mashiro0619/PerPay?include_prereleases&label=Release" alt="最新发布"></a>
+  <a href="https://github.com/su469843/PerPay/pkgs/container/perpay"><img src="https://img.shields.io/badge/GHCR-amd64%20%7C%20arm64-2496ED?logo=docker&logoColor=white" alt="Docker：amd64 和 arm64"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/su469843/PerPay" alt="MIT License"></a>
 </p>
 
 <p align="center">
