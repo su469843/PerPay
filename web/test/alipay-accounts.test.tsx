@@ -457,7 +457,7 @@ describe("网站收款账号分配", () => {
     mount(<Choices />);
     const user = userEvent.setup();
     await user.click(screen.getByRole("combobox", { name: "支付宝账号" }));
-    expect(screen.getAllByRole("option").map(option => option.textContent)).toEqual([
+    expect((await screen.findAllByRole("option")).map(option => option.textContent)).toEqual([
       "主收款账号 · App ID app-one", "主收款账号 · App ID app-two",
     ]);
     await user.click(screen.getByRole("option", { name: "主收款账号 · App ID app-two" }));
