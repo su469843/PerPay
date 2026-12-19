@@ -134,11 +134,14 @@ test("mobile checkout pins transient refresh warnings below the topbar without s
   await expect(notice).toBeVisible();
   await expect(notice).toHaveAttribute("data-variant", "warning");
   const noticeBox = (await notice.boundingBox())!;
-  const afterHeading = (await page.locator("[data-status-heading]").boundingBox())!;
   const cardBox = (await page.locator("[data-checkout-layout]").boundingBox())!;
   expect(noticeBox.y - (headerBox.y + headerBox.height)).toBeLessThanOrEqual(20);
   expect(noticeBox.y + noticeBox.height).toBeLessThan(cardBox.y);
-  expect(Math.abs(afterHeading.y - beforeHeading.y)).toBeLessThanOrEqual(12);
+  // The notice margin compensation can settle one paint after the banner appears.
+  await expect.poll(async () => {
+    const box = await page.locator("[data-status-heading]").boundingBox();
+    return box ? Math.abs(box.y - beforeHeading.y) : Number.POSITIVE_INFINITY;
+  }).toBeLessThanOrEqual(12);
 });
 
 test("desktop two-column terminal split keeps full-height divider and bottom-aligned left note", async ({ page, manifest }) => {
